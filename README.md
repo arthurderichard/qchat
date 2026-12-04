@@ -326,7 +326,10 @@ d'absent part à son retour, comme un message.
 - **Fiches en double réunies** : si une conversation s'est retrouvée reliée au poste d'une autre
   personne (clé acceptée à la main avec une version antérieure à la 1.14.3) alors qu'une seconde
   fiche au même nom reçoit les messages de la vraie personne, QChat réunit d'office les deux,
-  historique et groupes compris, sur le bon poste.
+  historique et groupes compris, sur le bon poste. C'est aussi le cas, sans attendre l'autre poste,
+  quand plus rien n'a été reçu de la fiche depuis l'acceptation manuelle de sa clé. En dernier
+  recours, la fiche du contact propose « Réunir avec l'autre fiche » quand deux fiches portent le
+  même nom.
 - Les annonces UDP sont signées : personne ne peut s'attribuer les IP de quelqu'un d'autre.
 - Les fichiers transitent dans la même session chiffrée, par blocs de 192 Ko ; leur empreinte
   SHA-256 est vérifiée à l'arrivée et les noms de fichiers sont nettoyés (pas de `../`).

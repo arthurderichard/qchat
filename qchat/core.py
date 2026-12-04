@@ -753,13 +753,51 @@ class Core:
         now = time.time()
         announced = self.peer_names.get(a.vk)
         wrong_name = announced is not None and _fold(announced) != _fold(a.name)
+        own_key = a.vk == self.identity.vk_hex      # mon propre poste, joint par une adresse partagée
         quiet = now - self._key_last_seen(a.id) > KEY_QUIET
+        # Clé acceptée à la main (anciennes versions) et plus rien reçu de cette fiche depuis : la clé
+        # était celle d'un autre poste.
+        accepted = self.store.key_accepted_at(a.id)
+        silent_since_accept = accepted and self.store.last_received(a.id) < accepted
         for b in self.store.contacts():
             if b.id == a.id or not b.vk or b.vk == a.vk or _fold(b.name) != _fold(a.name):
                 continue
-            if wrong_name or (quiet and now - self._key_last_seen(b.id) < KEY_QUIET):
+            if wrong_name or own_key or (quiet and now - self._key_last_seen(b.id) < KEY_QUIET):
+                return b
+            if silent_since_accept and (self.store.last_received(b.id) > accepted
+                                        or now - self._key_last_seen(b.id) < KEY_QUIET):
                 return b
         return None
+
+    def duplicates(self, cid):
+        """Autres fiches au même nom que ``cid`` (avec une clé différente)."""
+        a = self.store.get_contact(cid)
+        if not a:
+            return []
+        return [b for b in self.store.contacts()
+                if b.id != a.id and _fold(b.name) == _fold(a.name) and b.vk != a.vk]
+
+    def merge_duplicate(self, cid, other_id):
+        """Réunion demandée par l'utilisateur : la fiche la plus ancienne (historique, groupes) est
+        gardée, avec la clé de celle qui a donné signe de vie le plus récemment."""
+        pair = [self.store.get_contact(cid), self.store.get_contact(other_id)]
+        if None in pair or cid == other_id:
+            return None
+        a, b = sorted(pair, key=lambda c: c.id)
+
+        def alive(c):
+            return max(self.store.last_received(c.id), self._key_last_seen(c.id),
+                       self.last_seen.get(c.id, 0))
+        if b.vk and (not a.vk or a.vk == self.identity.vk_hex or alive(b) >= alive(a)):
+            self.repair_contact(a.id, b.id)
+        else:
+            with self._rekey_lock:
+                self.store.merge_contacts(b.id, a.id)
+            self._system(a.conv, f"Les deux fiches de {a.name} ont été réunies.")
+            self._emit("contacts_changed")
+            self._emit("groups_changed")
+            self.request_flush([a.id])
+        return a.id
 
     def _auto_repair(self):
         """Réunit d'office les fiches en double d'une même personne : la plus ancienne (historique,
@@ -767,7 +805,7 @@ class Core:
         with self._rekey_lock:
             for a in self.store.contacts():
                 b = self.misbound_contact(a.id)
-                if b and b.id > a.id:
+                if b and (b.id > a.id or self.misbound_contact(b.id) is None):
                     self.repair_contact(a.id, b.id)
 
     def repair_contact(self, cid, other_id):

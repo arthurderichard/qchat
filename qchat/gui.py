@@ -4383,6 +4383,14 @@ class ContactDialog:
         box.pack_start(add_box, False, False, 0)
         self.error = _label("", "warning")
         box.pack_start(self.error, False, False, 0)
+        for other in self.core.duplicates(self.cid):
+            # Secours : deux fiches pour la même personne (changement de clé mal géré par le passé).
+            merge = Gtk.Button(label=f"Réunir avec l'autre fiche « {other.name} »")
+            merge.set_tooltip_text("Une seule conversation, historique et groupes compris, reliée au poste "
+                                   "qui répond actuellement. À n'utiliser que s'il s'agit bien de la même "
+                                   "personne.")
+            merge.connect("clicked", self._merge, other.id)
+            box.pack_start(merge, False, False, 0)
         delete = Gtk.Button(label="Supprimer ce contact")
         delete.get_style_context().add_class("destructive-action")
         delete.connect("clicked", self._delete)
@@ -4393,6 +4401,19 @@ class ContactDialog:
             if name.get_text().strip() and name.get_text() != c.name:
                 self.core.rename_contact(self.cid, name.get_text())
         dlg.destroy()
+
+    def _merge(self, _btn, other_id):
+        other = self.core.store.get_contact(other_id)
+        if not other or not _confirm(self.dlg, f"Réunir les deux fiches « {other.name} » ?",
+                                     "Les deux conversations et leurs groupes n'en feront plus qu'une. "
+                                     "Faites-le seulement s'il s'agit de la même personne.",
+                                     "Réunir", destructive=False):
+            return
+        kept = self.core.merge_duplicate(self.cid, other_id)
+        self.dlg.response(Gtk.ResponseType.CANCEL)
+        if kept:
+            self.win.refresh_sidebar()
+            self.win.open_conv(f"c:{kept}")
 
     def _fill_ips(self):
         for row in self.ip_list.get_children():

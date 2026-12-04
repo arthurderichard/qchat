@@ -6,6 +6,16 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.14.4 — 2026-12-04
+
+- **Contacts en double réunis, même hors de portée** : une conversation reliée par erreur au poste de
+  quelqu'un d'autre (nouvelle clé acceptée à la main avec une ancienne version, puis plus aucun
+  message reçu) est réunie automatiquement avec la fiche au même nom qui reçoit les vrais messages,
+  sans attendre que l'autre poste se manifeste. L'historique et les groupes sont gardés.
+- **Bouton de secours** : quand deux fiches portent le même nom, la fiche du contact propose
+  « Réunir avec l'autre fiche ». La conversation garde son historique et ses groupes, et elle est
+  reliée au poste qui répond actuellement.
+
 ## 1.14.3 — 2026-12-04
 
 - **Changement de clé sans intervention** : quand un contact réinstalle QChat ou change de poste, sa

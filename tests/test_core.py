@@ -283,12 +283,69 @@ class CoreTest(unittest.TestCase):
         self.b.core.send_text(f"g:{gid}", "reçu dans le groupe")
         self.assertTrue(wait_for(lambda: "reçu dans le groupe" in self.a.texts(f"g:{gid}")))
 
-    def test_legacy_pending_key_cleared(self):
-        cid = self.add(self.a, self.b)
-        self.a.core.store.set_pending_key(cid, self.c.vk, "127.0.0.9")
+    def _misbind_offline(self, cid, wrong_vk):
+        """État laissé par une ancienne version : la fiche ``cid`` a reçu à la main la clé
+        ``wrong_vk`` d'un poste injoignable, et les messages de Bob arrivent dans un doublon."""
+        store = self.a.core.store
+        store.set_vk(cid, wrong_vk)
+        store.clear_ips(cid)
+        store.add_ip(cid, "192.0.2.7", seen=True)
+        accepted = time.time() - 3600
+        store.add_message("m-acc", f"c:{cid}", None, "Nouvelle clé de sécurité acceptée.", accepted,
+                          "delivered", kind="system")
+        dup = store.add_contact("Bob", self.b.core.port, vk=self.b.vk, ips=["127.0.0.1"])
+        store.add_message("m-dup", f"c:{dup}", dup, "tu me lis ?", time.time() - 60, "received")
+        return dup
+
+    def _restart_a(self):
         self.a.core.stop()
         self.a.core = Core(home=self.a.tmp.name, port=free_port(), discovery=False)
         self.a.core.start()
+
+    def test_legacy_misbound_repaired_without_network(self):
+        """Le poste fautif n'est pas joignable (rien n'indique son nom) : la clé acceptée à la main,
+        suivie d'aucun message, et un doublon qui reçoit ceux de Bob suffisent à réparer."""
+        cid = self.add(self.a, self.b)
+        gid = self.a.core.create_group("Équipe", [cid])
+        self.assertTrue(wait_for(lambda: self.b.core.store.get_group(gid) is not None))
+        stranger = crypto.Identity(crypto.SigningKey.generate()).vk_hex
+        dup = self._misbind_offline(cid, stranger)
+        self._restart_a()
+        store = self.a.core.store
+        self.assertIsNone(store.get_contact(dup))
+        self.assertEqual(store.get_contact(cid).vk, self.b.vk)
+        self.assertIn("tu me lis ?", self.a.texts(f"c:{cid}"))
+        self.a.core.send_text(f"g:{gid}", "groupe ok")
+        self.assertTrue(wait_for(lambda: "groupe ok" in self.b.texts(f"g:{gid}")))
+
+    def test_misbound_to_own_key_repaired(self):
+        cid = self.add(self.a, self.b)
+        dup = self._misbind_offline(cid, self.a.vk)
+        self.a.core._auto_repair()
+        self.assertIsNone(self.a.core.store.get_contact(dup))
+        self.assertEqual(self.a.core.store.get_contact(cid).vk, self.b.vk)
+
+    def test_manual_merge_of_duplicates(self):
+        """Secours : réunion à la main, la fiche la plus ancienne garde l'historique et prend la clé
+        de celle qui donne signe de vie."""
+        cid = self.add(self.a, self.b)
+        gid = self.a.core.create_group("Équipe", [cid])
+        store = self.a.core.store
+        stranger = crypto.Identity(crypto.SigningKey.generate()).vk_hex
+        store.set_vk(cid, stranger)
+        dup = store.add_contact("Bob", self.b.core.port, vk=self.b.vk, ips=["127.0.0.1"])
+        store.add_message("m-dup", f"c:{dup}", dup, "coucou", time.time(), "received")
+        self.assertEqual([c.id for c in self.a.core.duplicates(dup)], [cid])
+        self.assertEqual(self.a.core.merge_duplicate(dup, cid), cid)
+        self.assertIsNone(store.get_contact(dup))
+        self.assertEqual(store.get_contact(cid).vk, self.b.vk)
+        self.assertIn(cid, store.group_member_ids(gid))
+        self.assertEqual(self.a.core.duplicates(cid), [])
+
+    def test_legacy_pending_key_cleared(self):
+        cid = self.add(self.a, self.b)
+        self.a.core.store.set_pending_key(cid, self.c.vk, "127.0.0.9")
+        self._restart_a()
         self.assertIsNone(self.a.core.store.get_contact(cid).pending_vk)
 
     def test_same_name_people_not_flagged(self):

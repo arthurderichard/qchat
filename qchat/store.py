@@ -317,6 +317,18 @@ class Store:
         rows = self._q("SELECT contact_id FROM former_keys WHERE vk=?", (vk,))
         return self.get_contact(rows[0][0]) if rows else None
 
+    def key_accepted_at(self, cid):
+        """Date à laquelle une « nouvelle clé » a été acceptée à la main pour ce contact (versions
+        antérieures à la 1.14.3), ou 0."""
+        row = self._q("SELECT MAX(ts) FROM messages WHERE conv=? AND kind='system' "
+                      "AND text='Nouvelle clé de sécurité acceptée.'", (f"c:{cid}",))
+        return (row[0][0] if row else 0) or 0
+
+    def last_received(self, cid):
+        """Date du dernier message reçu de ce contact (conversation ou groupe), ou 0."""
+        row = self._q("SELECT MAX(ts) FROM messages WHERE sender_id=?", (cid,))
+        return (row[0][0] if row else 0) or 0
+
     def clear_all_pending_keys(self):
         self._x("UPDATE contacts SET pending_vk=NULL, pending_ip=NULL")
 
