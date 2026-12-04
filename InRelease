@@ -2,31 +2,31 @@
 Hash: SHA512
 
 Codename: stable
-Date: Fri, 04 Dec 2026 10:07:38 +0000
+Date: Fri, 04 Dec 2026 13:33:43 +0000
 Description: Dépôt apt de QChat
 Label: QChat
 Origin: QChat
 Suite: stable
 MD5Sum:
- c795161149e22989488e3044a4016be3            24032 Packages
- 9174625075a0047ad9f2030d86911b18             3242 Packages.gz
- 9d812a9b8b564108c167bc39bf3291be             1296 Release
+ c32d9b42bfcda96ab47f367d4f940f37            25053 Packages
+ 99e37da51b74ca262ada8560f741f015             3349 Packages.gz
+ b0be386181c9b4330cb1c7e64bff5f92             1296 Release
 SHA1:
- 97a3459de9c768f4fcbff8dd834d34590f27f898            24032 Packages
- 3ccbff3692ae02c25238228725bc2b2808833a9a             3242 Packages.gz
- 9d8a6bb1a743a678295af29227386c63312bea93             1296 Release
+ cdc5a89cd15d7dbdd27bee30d6a020d4952b77aa            25053 Packages
+ c1b658266eba9c0b36264c710d3b8aa26f83756b             3349 Packages.gz
+ 3542695c1950e6b158f24da038964ae44b357ea5             1296 Release
 SHA256:
- 07245b0f6c9edb6a0d1b909629c9733e8e771af4e3fd00e334d239768fc4cfc9            24032 Packages
- 702ce4e449dfb4c9d6986e11b9c32a09e2db5ffe5275d706a817407b23fe41e5             3242 Packages.gz
- c5a9f7ddece2ad0d18ee4b7e2e8fca1aa6c7c3a88ae03b41dbe48a4191f84878             1296 Release
+ 39923b705386a1e5f07d961c9b04dd069a78f97537e9fa77f0838db2b2d8a188            25053 Packages
+ b8929507f79466686722f9d7be12ee826cf9cc7dac3fda16e9497ed2befc1a23             3349 Packages.gz
+ 1452480e0a6184b897d521963c00440afb62715221065a19fd957d12b45dd7f0             1296 Release
 SHA512:
- a679738f719466bb1e407a4ca950b76bbf6288953ede00ab3ca25f531c54128e12edb08efd586a2e7ca2e94577d46ac4e2030d1b263a6d01ea69dcee5fc6ee10            24032 Packages
- 43757ee1943f6401751436a73673ccc7e66312b391b6c83eaf187fa59fb18e88b7150ae0b3850d7f851e288a95f2e06c01188a0734846c5f2d1b9e0236b282c3             3242 Packages.gz
- a58104fd2686a53026714ccc016c868248117e6c3b66ded625e1e60e7756e4b3f4aafc1ea0ac3adc24216364aa7757c5434151f72d1a9ba11f69af59222279a7             1296 Release
+ 564f8e36bb2c5fff95a6b88f028e95fde6c59f4d239a332660896913eec5c05c9d3b32bbd630d2d7688560409961bfad2169828016003d659a0d1f72ff409d9f            25053 Packages
+ 9465b4a2364bd0521c9f7f62b4892c1cc8cace887bcc6f82063e88babb7ae17d130fdb8d7efd2231066bef699a6b78b8333f716d8870b8ca6d0d706f97d39184             3349 Packages.gz
+ 02025594e276f3cfb7b17a32528c71622e2f10db3066995d4c061de53ae67a877d3d03259b925334d3f265e83dfb5c15befe11a9e6acca94e4a60a6188cc20c6             1296 Release
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQRY+3xaOlaocCdO/2sm3ttnmuPfVwUCaxKQ6gAKCRAm3ttnmuPf
-Vz2aAP9FjgbQD63uhhlXRBJWyDlLn8bKljOsKKWyxgra2og5xgEA1PGPCiPfbXxc
-MObiLcCxFG7XBsWd4Sl7gwNvLfs1AQY=
-=fpNC
+iHUEARYKAB0WIQRY+3xaOlaocCdO/2sm3ttnmuPfVwUCaxLBNwAKCRAm3ttnmuPf
+V9v+AQCz+pxwojcMyMSpTjrvqCbT2Kx58vIh+mSbyVKagtfXAQEAj3pIvkc2A1lR
+jV49ee2TORG8ENX2Q/AYCJ9KE48AiQI=
+=Xm2F
 -----END PGP SIGNATURE-----
