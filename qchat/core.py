@@ -28,7 +28,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import netutil
-from .crypto import PROTO, Handshake, Identity, ProtocolError, is_valid_vk, open_signed, sign_object
+from .crypto import (PROTO, Handshake, Identity, ProtocolError, fingerprint, is_valid_vk, open_signed,
+                     sign_object)
 from .store import Store
 
 log = logging.getLogger("qchat")
@@ -38,6 +39,8 @@ DISCOVERY_PORT = 45454
 ANNOUNCE_INTERVAL = 30
 RETRY_INTERVAL = 20
 KEY_QUIET = 3 * 86400           # une clé muette depuis ce délai peut avoir été remplacée (réinstallation)
+KEY_ACTIVE = 10 * 60            # clé ayant répondu depuis moins longtemps : son poste est toujours là
+KEY_MOVED = 12 * 3600           # nouvelle clé depuis une autre adresse : l'ancienne doit s'être tue
 ONLINE_TIMEOUT = 75
 MAX_CEMOJI = 48 * 1024          # image d'un emoji personnalisé (réduite à 128 px par l'interface)
 MAX_AVATAR = 64 * 1024          # photo de profil ou de groupe (déjà réduite par l'interface)
@@ -314,6 +317,7 @@ class Core:
         self._wake = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="qchat-send")
         self._flush_lock = threading.Lock()
+        self._rekey_lock = threading.RLock()
         self._flushing = set()
         self._flush_again = set()
         self._threads = []
@@ -341,6 +345,10 @@ class Core:
             tcp.close()         # port pris : on peut réessayer plus tard avec le même Core
             raise
         self._tcp = tcp
+        # Anciennes versions : nouvelles clés en attente de validation. Elles sont réexaminées à la
+        # prochaine connexion, avec les règles actuelles.
+        self.store.clear_all_pending_keys()
+        self._auto_repair()
         self._spawn(self._accept_loop)
         if self.discovery_enabled:
             try:
@@ -568,6 +576,11 @@ class Core:
         peer = self.discovered.pop(vk, None)
         if not peer or self.store.contact_by_vk(vk):
             return None
+        heir = self._key_heir(peer["name"], peer["ips"][0] if peer["ips"] else None, same_ip=True)
+        if heir:                        # même personne, nouvelle clé : on garde sa conversation
+            self._rekey(heir.id, vk)
+            self._learn(heir.id, peer)
+            return heir.id
         cid = self.store.add_contact(peer["name"], peer["port"], vk=vk, ips=peer["ips"])
         self.last_seen[cid] = peer["seen"]
         self._emit("contacts_changed")
@@ -664,25 +677,76 @@ class Core:
         self._emit("contacts_changed")
         self._emit("groups_changed")
 
-    def accept_pending_key(self, cid):
+    def key_notice(self, cid):
+        """Empreinte de la nouvelle clé du contact si son changement n'a pas encore été vu, sinon None."""
         c = self.store.get_contact(cid)
-        if not c or not c.pending_vk:
-            return
-        other = self.store.contact_by_vk(c.pending_vk)
-        if other:
-            self.store.merge_contacts(other.id, cid)
-        self.store.set_vk(cid, c.pending_vk)
-        self._system(c.conv, "Nouvelle clé de sécurité acceptée.")
+        if c and c.vk and self.store.get_setting(f"key_notice:{cid}") == c.vk:
+            return c.vk
+        return None
+
+    def dismiss_key_notice(self, cid):
+        self.store.set_setting(f"key_notice:{cid}", "")
+
+    def _rekey(self, cid, vk):
+        """Le contact ``cid`` a une nouvelle clé (réinstallation de QChat, nouveau poste) : elle est
+        acceptée d'office, la conversation, les groupes et les messages en attente sont conservés.
+        L'utilisateur est prévenu (message dans la conversation, notification, bandeau)."""
+        with self._rekey_lock:
+            c = self.store.get_contact(cid)
+            if not c or c.vk == vk:
+                return
+            other = self.store.contact_by_vk(vk)
+            if other:
+                self.store.merge_contacts(other.id, cid)
+            announced = self.peer_names.get(c.vk)
+            if c.vk and (announced is None or _fold(announced) == _fold(c.name)):
+                self.store.add_former_key(c.vk, cid)    # pas la clé d'un autre poste lié par erreur
+            self.store.set_vk(cid, vk)
+            self.store.set_setting(f"key_notice:{cid}", vk)
+            self._key_seen.pop(cid, None)
+        log.info("Nouvelle clé acceptée pour %s", c.name)
+        if c.vk:
+            self._system(c.conv, f"La clé de sécurité de {c.name} a changé (réinstallation de QChat ou "
+                                 f"nouveau poste). Nouvelle empreinte : {fingerprint(vk)}. Si ce "
+                                 f"changement vous surprend, comparez l'empreinte avec {c.name}.")
+            self._emit("key_changed", contact_id=cid)
         self._emit("contacts_changed")
         self.request_flush([cid])
+
+    def _key_heir(self, name, ip, contact=None, same_ip=False):
+        """Contact dont une clé inconnue, annoncée sous le nom ``name`` depuis ``ip``, est la nouvelle
+        clé (réinstallation de QChat, nouveau poste), ou None. Il faut le même nom, et que l'ancienne
+        clé ne réponde plus ailleurs (sinon c'est un autre poste : homonyme ou second ordinateur).
+        Depuis une adresse inconnue du contact, l'ancienne clé doit s'être tue depuis KEY_MOVED
+        (``same_ip`` : refusé). ``contact`` : seul candidat à examiner."""
+        name = _fold(_clean_name(name))
+        now = time.time()
+        found = []
+        for c in [contact] if contact else self.store.contacts():
+            if not c or not c.vk or _fold(c.name) != name:
+                continue
+            seen = self.store.ips_seen(c.id)
+            if any(addr != ip and now - t < KEY_ACTIVE for addr, t in seen):
+                continue
+            here = any(addr == ip for addr, _t in seen)
+            if not here and (same_ip or now - self._key_last_seen(c.id) < KEY_MOVED):
+                continue
+            found.append((here, self._key_last_seen(c.id), c))
+        if not found:
+            return None
+        found.sort(key=lambda f: (f[0], f[1]), reverse=True)
+        if len(found) > 1 and found[0][0] == found[1][0]:
+            return None                 # plusieurs homonymes possibles : on ne choisit pas
+        return found[0][2]
 
     def misbound_contact(self, cid):
         """Fiche reliée au mauvais poste ? Renvoie l'autre fiche du même nom, celle qui reçoit
         réellement les messages de cette personne, ou None.
 
         Cas typique : une adresse IP du contact a été reprise par le poste de quelqu'un d'autre, et sa
-        clé a été acceptée comme « nouvelle clé ». Les messages de la vraie personne arrivent alors dans
-        une seconde fiche à son nom, et ceux qu'on lui écrit partent vers l'autre poste."""
+        clé a été acceptée comme « nouvelle clé » (anciennes versions). Les messages de la vraie
+        personne arrivent alors dans une seconde fiche à son nom, et ceux qu'on lui écrit partent vers
+        l'autre poste."""
         a = self.store.get_contact(cid)
         if not a or not a.vk:
             return None
@@ -697,35 +761,41 @@ class Core:
                 return b
         return None
 
+    def _auto_repair(self):
+        """Réunit d'office les fiches en double d'une même personne : la plus ancienne (historique,
+        groupes) prend la clé de la plus récente, qui reçoit réellement ses messages."""
+        with self._rekey_lock:
+            for a in self.store.contacts():
+                b = self.misbound_contact(a.id)
+                if b and b.id > a.id:
+                    self.repair_contact(a.id, b.id)
+
     def repair_contact(self, cid, other_id):
         """Relie la fiche ``cid`` (historique, groupes, messages en attente) à la clé de ``other_id``,
         la fiche du même nom qui reçoit les messages de la vraie personne, puis supprime cette dernière."""
         a, b = self.store.get_contact(cid), self.store.get_contact(other_id)
         if not a or not b or a.id == b.id or not b.vk:
             return False
-        self.store.clear_ips(a.id)              # adresses du mauvais poste
-        self.store.set_port(a.id, b.port)
-        self.store.merge_contacts(b.id, a.id)
-        self.store.set_vk(a.id, b.vk)
-        self.store.clear_pending_key(a.id)
-        self.peer_names.pop(a.vk, None)
-        self._key_seen.pop(a.id, None)
-        self.last_seen.pop(b.id, None)
-        self._system(a.conv, f"Conversation réparée : elle est de nouveau reliée au poste de {a.name}. "
-                             "Les messages en attente vont partir.")
+        with self._rekey_lock:
+            self.store.clear_ips(a.id)              # adresses du mauvais poste
+            self.store.set_port(a.id, b.port)
+            self.store.merge_contacts(b.id, a.id)
+            self.store.set_vk(a.id, b.vk)
+            self.store.clear_pending_key(a.id)
+            self.store.set_setting(f"key_notice:{a.id}", b.vk)
+            self.peer_names.pop(a.vk, None)
+            self._key_seen.pop(a.id, None)
+            if b.id in self.last_seen:
+                self.last_seen[a.id] = self.last_seen.pop(b.id)
+        log.info("Fiches en double de %s réunies", a.name)
+        self._system(a.conv, f"Conversation réparée : elle était reliée à un autre poste que celui de "
+                             f"{a.name}. Elle est de nouveau reliée au sien (empreinte : "
+                             f"{fingerprint(b.vk)}) et les messages en attente vont partir.")
+        self._emit("key_changed", contact_id=a.id)
         self._emit("contacts_changed")
+        self._emit("groups_changed")
         self.request_flush([a.id])
         return True
-
-    def reject_pending_key(self, cid):
-        """La nouvelle clé appartient à quelqu'un d'autre : on retire l'IP concernée."""
-        c = self.store.get_contact(cid)
-        if not c or not c.pending_vk:
-            return
-        if c.pending_ip:
-            self.store.remove_ip(cid, c.pending_ip)
-        self.store.clear_pending_key(cid)
-        self._emit("contacts_changed")
 
     def _targets(self, conv, payload):
         kind, ident = conv.split(":", 1)
@@ -1182,6 +1252,9 @@ class Core:
             for ip in _clean_ips(card.get("ips")):
                 self.store.add_ip(c.id, ip)
             return c.id
+        old = self.store.contact_by_former_key(vk)
+        if old:                         # ancienne clé d'un contact, pas encore oubliée par les autres
+            return old.id
         self.discovered.pop(vk, None)
         return self.store.add_contact(_clean_name(card.get("name")), _clean_port(card.get("port")),
                                       vk=vk, ips=_clean_ips(card.get("ips")))
@@ -1237,6 +1310,9 @@ class Core:
             try:
                 target = self._resolve_outgoing(cid, ip, conn.peer)
                 if target is None:
+                    continue
+                target = self._contact_id(conn.peer["vk"])
+                if target is None:          # fiche réparée entre-temps : ce poste n'est plus le sien
                     continue
                 for outbox_id, msg_id, payload in self.store.outbox_for(target):
                     if payload.get("t") == "file":
@@ -1317,11 +1393,6 @@ class Core:
             self._emit("contacts_changed")
             return cid
         if contact.vk == vk:
-            if contact.pending_vk:
-                # La bonne clé répond sur une autre IP : l'IP suspecte a été réattribuée.
-                self.store.remove_ip(cid, contact.pending_ip)
-                self.store.clear_pending_key(cid)
-                self._emit("contacts_changed")
             self._learn(cid, peer, ip)
             return cid
         # Une autre clé répond à cette IP.
@@ -1329,25 +1400,20 @@ class Core:
             self.store.move_ip(ip, contact.port, other.id)
             self._learn(other.id, peer, ip)
             self.request_flush([other.id])
-        elif self._ip_reassigned(contact, peer):
-            # Adresse reprise par un autre poste (DHCP, VPN…) : on l'oublie pour ce contact, sans
-            # alerte. Accepter cette clé relierait la conversation au mauvais poste.
+        elif self._key_heir(peer.get("name"), ip, contact):
+            # Même personne, nouvelle clé (réinstallation, nouveau poste) : acceptée, l'utilisateur
+            # est prévenu, et le message part.
+            self._rekey(cid, vk)
+            self._learn(cid, peer, ip)
+            return cid
+        else:
+            # Adresse reprise par un autre poste (DHCP, VPN…) : on l'oublie pour ce contact. Accepter
+            # cette clé relierait la conversation au mauvais poste.
             log.info("IP %s de %s reprise par « %s » : retirée", ip, contact.name, peer.get("name"))
             self._key_seen[cid] = self._key_last_seen(cid)
             self.store.remove_ip(cid, ip)
-        else:
-            self.store.set_pending_key(cid, vk, ip)
-            self._emit("key_changed", contact_id=cid)
         self._emit("contacts_changed")
         return None
-
-    def _ip_reassigned(self, contact, peer):
-        """Une clé inconnue répond à une IP du contact : vrai si c'est sûrement un autre poste qui a
-        repris l'adresse, plutôt que la même personne avec une nouvelle clé. C'est le cas quand le poste
-        porte un autre nom, ou quand la clé connue du contact répond encore (ailleurs) ces jours-ci."""
-        if _fold(_clean_name(peer.get("name"))) != _fold(contact.name):
-            return True
-        return time.time() - self._key_last_seen(contact.id) < KEY_QUIET
 
     def _key_last_seen(self, cid):
         return max(self.store.last_seen_any(cid), self._key_seen.get(cid, 0))
@@ -1357,7 +1423,9 @@ class Core:
         was_online = self.is_online(cid)
         name = info.get("name")
         contact = self.store.get_contact(cid)
+        renamed = False
         if contact and contact.vk and isinstance(name, str):
+            renamed = self.peer_names.get(contact.vk) != _clean_name(name)
             self.peer_names[contact.vk] = _clean_name(name)
         for ip in _clean_ips(info.get("ips")):
             self.store.add_ip(cid, ip)
@@ -1368,6 +1436,8 @@ class Core:
         self._check_peer_avatar(cid, info)
         if not was_online:
             self._emit("presence", contact_id=cid, online=True)
+        if renamed or not was_online:
+            self._auto_repair()
 
     # ======================================================================
     # Réception
@@ -1393,6 +1463,9 @@ class Core:
                 obj = conn.recv()
                 if obj.get("t") == "bye":
                     break
+                cid = self._contact_id(hs.peer["vk"])          # fiches en double réunies entre-temps
+                if cid is None:
+                    break
                 if obj.get("t") == "file":
                     self._receive_file(cid, conn, obj)   # lit aussi les blocs qui suivent
                 else:
@@ -1406,6 +1479,10 @@ class Core:
         finally:
             conn.close()
 
+    def _contact_id(self, vk):
+        c = self.store.contact_by_vk(vk)
+        return c.id if c else None
+
     def _resolve_incoming(self, peer, src_ip):
         vk = peer["vk"]
         c = self.store.contact_by_vk(vk)
@@ -1414,14 +1491,21 @@ class Core:
         else:
             port = _clean_port(peer.get("port"))
             pending = self.store.unkeyed_contacts_with_ip(src_ip, port)
+            heir = None if pending else self._key_heir(peer.get("name"), src_ip)
             if pending:     # contact ajouté par IP, qui nous écrit avant qu'on l'ait joint
                 cid = pending[0].id
                 self.store.set_vk(cid, vk)
+            elif heir:      # même personne, nouvelle clé : on garde sa conversation et ses groupes
+                cid = heir.id
+                self._rekey(cid, vk)
             else:
                 cid = self.store.add_contact(_clean_name(peer.get("name")), port, vk=vk)
             self.discovered.pop(vk, None)
             self._emit("contacts_changed")
         self._learn(cid, peer, src_ip)
+        cid = self._contact_id(vk)
+        if cid is None:
+            raise ProtocolError("contact réparé pendant la connexion")
         self.request_flush([cid])   # il est joignable : on en profite pour vider sa file
         return cid
 
@@ -1700,6 +1784,9 @@ class Core:
                 self._learn(c.id, body, src_ip)
                 if self.store.outbox_for(c.id):
                     self.request_flush([c.id])
+            elif heir := self._key_heir(body.get("name"), src_ip, same_ip=True):
+                self._rekey(heir.id, vk)
+                self._learn(heir.id, body, src_ip)
             else:
                 ips = _clean_ips(body.get("ips"))
                 if src_ip not in ips:

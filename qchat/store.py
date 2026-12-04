@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS avatars (
     path TEXT NOT NULL,             -- copie locale
     ts REAL NOT NULL                -- date du changement (le plus récent l'emporte, pour les groupes)
 );
+CREATE TABLE IF NOT EXISTS former_keys (    -- anciennes clés d'un contact (réinstallation, nouveau poste)
+    vk TEXT PRIMARY KEY,
+    contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
@@ -275,6 +279,7 @@ class Store:
             self._x("UPDATE OR IGNORE peer_mutes SET contact_id=?, conv=? WHERE contact_id=? AND conv=?",
                     (dst, f"c:{dst}", src, f"c:{src}"))
             self._x("UPDATE OR IGNORE peer_mutes SET contact_id=? WHERE contact_id=?", (dst, src))
+            self._x("UPDATE former_keys SET contact_id=? WHERE contact_id=?", (dst, src))
             for table in ("receipts", "peer_mutes", "group_members"):
                 self._x(f"DELETE FROM {table} WHERE contact_id=?", (src,))
             self._x("DELETE FROM contacts WHERE id=?", (src,))
@@ -299,6 +304,21 @@ class Store:
         """Dernière fois que la clé du contact a répondu, toutes adresses confondues (0 : jamais)."""
         row = self._q("SELECT MAX(last_seen) FROM contact_ips WHERE contact_id=?", (cid,))
         return (row[0][0] if row else 0) or 0
+
+    def ips_seen(self, cid):
+        """[(ip, dernière réponse de la clé du contact à cette adresse)]."""
+        return [(ip, seen or 0) for ip, seen in self._q(
+            "SELECT ip, last_seen FROM contact_ips WHERE contact_id=?", (cid,))]
+
+    def add_former_key(self, vk, cid):
+        self._x("INSERT OR REPLACE INTO former_keys VALUES (?, ?)", (vk, cid))
+
+    def contact_by_former_key(self, vk):
+        rows = self._q("SELECT contact_id FROM former_keys WHERE vk=?", (vk,))
+        return self.get_contact(rows[0][0]) if rows else None
+
+    def clear_all_pending_keys(self):
+        self._x("UPDATE contacts SET pending_vk=NULL, pending_ip=NULL")
 
     def clear_ips(self, cid):
         self._x("DELETE FROM contact_ips WHERE contact_id=?", (cid,))

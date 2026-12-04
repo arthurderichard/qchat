@@ -6,6 +6,18 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.14.3 — 2026-12-04
+
+- **Changement de clé sans intervention** : quand un contact réinstalle QChat ou change de poste, sa
+  nouvelle clé de sécurité est acceptée automatiquement. Les messages continuent de partir, la
+  conversation et les groupes sont gardés. Un message dans la conversation et un bandeau vous
+  préviennent, avec la nouvelle empreinte à comparer en cas de doute.
+- **Prudence gardée** : une clé qui se présente sous un autre nom, ou alors que l'ancienne répond
+  encore ailleurs (adresse reprise par un autre poste, homonyme), n'est jamais acceptée.
+- **Plus de contact en double** : un contact qui a changé de clé ne crée plus une seconde
+  conversation à son nom. Les doublons déjà présents sont réunis automatiquement, et ses messages de
+  groupe arrivent de nouveau dans les deux sens.
+
 ## 1.14.2 — 2026-12-04
 
 - **Alerte de clé de sécurité visible** : quand une clé différente répond à l'adresse d'un contact, le
