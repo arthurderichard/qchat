@@ -23,6 +23,7 @@ import socket
 import struct
 import threading
 import time
+import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -36,6 +37,7 @@ DEFAULT_PORT = 45455
 DISCOVERY_PORT = 45454
 ANNOUNCE_INTERVAL = 30
 RETRY_INTERVAL = 20
+KEY_QUIET = 3 * 86400           # une clé muette depuis ce délai peut avoir été remplacée (réinstallation)
 ONLINE_TIMEOUT = 75
 MAX_CEMOJI = 48 * 1024          # image d'un emoji personnalisé (réduite à 128 px par l'interface)
 MAX_AVATAR = 64 * 1024          # photo de profil ou de groupe (déjà réduite par l'interface)
@@ -68,6 +70,12 @@ def _clean_name(name, fallback="Inconnu"):
         return fallback
     name = " ".join(name.split())[:MAX_NAME]
     return name or fallback
+
+
+def _fold(name):
+    """Nom comparable : sans accents, casse ni espaces superflus (« Kévin » == « kevin »)."""
+    text = unicodedata.normalize("NFKD", str(name or ""))
+    return " ".join("".join(ch for ch in text if not unicodedata.combining(ch)).casefold().split())
 
 
 def _clean_ips(ips):
@@ -299,6 +307,8 @@ class Core:
         self.discovery_enabled = discovery
         self.on_event = on_event or (lambda name, data: None)
         self.last_seen = {}       # contact_id -> horodatage
+        self.peer_names = {}      # clé publique -> nom annoncé par son poste (annonces, poignées de main)
+        self._key_seen = {}       # contact_id -> dernière fois que sa clé a répondu (survit au retrait d'IP)
         self.discovered = {}      # vk -> {name, ips, port, seen} (pairs non ajoutés)
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -665,6 +675,47 @@ class Core:
         self._system(c.conv, "Nouvelle clé de sécurité acceptée.")
         self._emit("contacts_changed")
         self.request_flush([cid])
+
+    def misbound_contact(self, cid):
+        """Fiche reliée au mauvais poste ? Renvoie l'autre fiche du même nom, celle qui reçoit
+        réellement les messages de cette personne, ou None.
+
+        Cas typique : une adresse IP du contact a été reprise par le poste de quelqu'un d'autre, et sa
+        clé a été acceptée comme « nouvelle clé ». Les messages de la vraie personne arrivent alors dans
+        une seconde fiche à son nom, et ceux qu'on lui écrit partent vers l'autre poste."""
+        a = self.store.get_contact(cid)
+        if not a or not a.vk:
+            return None
+        now = time.time()
+        announced = self.peer_names.get(a.vk)
+        wrong_name = announced is not None and _fold(announced) != _fold(a.name)
+        quiet = now - self._key_last_seen(a.id) > KEY_QUIET
+        for b in self.store.contacts():
+            if b.id == a.id or not b.vk or b.vk == a.vk or _fold(b.name) != _fold(a.name):
+                continue
+            if wrong_name or (quiet and now - self._key_last_seen(b.id) < KEY_QUIET):
+                return b
+        return None
+
+    def repair_contact(self, cid, other_id):
+        """Relie la fiche ``cid`` (historique, groupes, messages en attente) à la clé de ``other_id``,
+        la fiche du même nom qui reçoit les messages de la vraie personne, puis supprime cette dernière."""
+        a, b = self.store.get_contact(cid), self.store.get_contact(other_id)
+        if not a or not b or a.id == b.id or not b.vk:
+            return False
+        self.store.clear_ips(a.id)              # adresses du mauvais poste
+        self.store.set_port(a.id, b.port)
+        self.store.merge_contacts(b.id, a.id)
+        self.store.set_vk(a.id, b.vk)
+        self.store.clear_pending_key(a.id)
+        self.peer_names.pop(a.vk, None)
+        self._key_seen.pop(a.id, None)
+        self.last_seen.pop(b.id, None)
+        self._system(a.conv, f"Conversation réparée : elle est de nouveau reliée au poste de {a.name}. "
+                             "Les messages en attente vont partir.")
+        self._emit("contacts_changed")
+        self.request_flush([a.id])
+        return True
 
     def reject_pending_key(self, cid):
         """La nouvelle clé appartient à quelqu'un d'autre : on retire l'IP concernée."""
@@ -1278,15 +1329,36 @@ class Core:
             self.store.move_ip(ip, contact.port, other.id)
             self._learn(other.id, peer, ip)
             self.request_flush([other.id])
+        elif self._ip_reassigned(contact, peer):
+            # Adresse reprise par un autre poste (DHCP, VPN…) : on l'oublie pour ce contact, sans
+            # alerte. Accepter cette clé relierait la conversation au mauvais poste.
+            log.info("IP %s de %s reprise par « %s » : retirée", ip, contact.name, peer.get("name"))
+            self._key_seen[cid] = self._key_last_seen(cid)
+            self.store.remove_ip(cid, ip)
         else:
             self.store.set_pending_key(cid, vk, ip)
             self._emit("key_changed", contact_id=cid)
         self._emit("contacts_changed")
         return None
 
+    def _ip_reassigned(self, contact, peer):
+        """Une clé inconnue répond à une IP du contact : vrai si c'est sûrement un autre poste qui a
+        repris l'adresse, plutôt que la même personne avec une nouvelle clé. C'est le cas quand le poste
+        porte un autre nom, ou quand la clé connue du contact répond encore (ailleurs) ces jours-ci."""
+        if _fold(_clean_name(peer.get("name"))) != _fold(contact.name):
+            return True
+        return time.time() - self._key_last_seen(contact.id) < KEY_QUIET
+
+    def _key_last_seen(self, cid):
+        return max(self.store.last_seen_any(cid), self._key_seen.get(cid, 0))
+
     def _learn(self, cid, info, src_ip=None):
         """Met à jour IP, port et présence d'un contact à partir d'un hello/annonce signé."""
         was_online = self.is_online(cid)
+        name = info.get("name")
+        contact = self.store.get_contact(cid)
+        if contact and contact.vk and isinstance(name, str):
+            self.peer_names[contact.vk] = _clean_name(name)
         for ip in _clean_ips(info.get("ips")):
             self.store.add_ip(cid, ip)
         if src_ip:

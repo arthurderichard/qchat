@@ -172,24 +172,105 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.b.contact(self.a) is not None
                                  and self.b.texts(self.b.contact(self.a).conv) == ["Message différé"]))
 
-    def test_key_change_detected(self):
-        cid = self.add(self.a, self.b)
+    def _replace_b(self, name):
+        """Un autre poste (nouvelle clé, nom ``name``) reprend l'IP et le port de Bob."""
         port = self.b.core.port
         self.b.close()
-        self.b = Node("Imposteur")   # nouvelle clé...
+        self.b = Node(name)
         self.b.core.stop()
-        self.b.core = Core(home=self.b.tmp.name, port=port, discovery=False)  # ...sur la même IP:port
+        self.b.core = Core(home=self.b.tmp.name, port=port, discovery=False)
         self.b.core.start()
+
+    def _age_contact(self, node, cid, days):
+        node.core.store._x("UPDATE contact_ips SET last_seen=? WHERE contact_id=?",
+                           (time.time() - days * 86400, cid))
+
+    def test_key_change_detected(self):
+        """Bob réinstalle QChat (même nom, nouvelle clé) après plusieurs jours sans nouvelles."""
+        cid = self.add(self.a, self.b)
+        self._age_contact(self.a, cid, 4)
+        self._replace_b("Bob")
         self.a.core.send_text(f"c:{cid}", "secret")
         self.assertTrue(wait_for(lambda: self.a.core.store.get_contact(cid).pending_vk == self.b.vk))
         time.sleep(0.5)
         received = [m for c in self.b.core.store.contacts() for m in self.b.core.store.messages(c.conv)
                     if m.kind == "text"]
-        self.assertEqual(received, [], "aucun message ne doit atteindre l'imposteur")
+        self.assertEqual(received, [], "aucun message ne doit partir avant validation")
         # Alice accepte la nouvelle clé : le message part
         self.a.core.accept_pending_key(cid)
         self.assertTrue(wait_for(lambda: self.b.contact(self.a) is not None
                                  and self.b.texts(self.b.contact(self.a).conv) == ["secret"]))
+
+    def test_ip_taken_by_someone_else_is_dropped_silently(self):
+        """Le poste d'une autre personne reprend l'IP de Bob : pas d'alerte de clé (l'accepter relierait
+        la conversation au mauvais poste), l'IP est retirée et rien ne lui est envoyé."""
+        cid = self.add(self.a, self.b)
+        self._age_contact(self.a, cid, 4)
+        self._replace_b("Imposteur")
+        self.a.core.send_text(f"c:{cid}", "secret")
+        self.assertTrue(wait_for(lambda: self.a.core.store.ips(cid) == []))
+        contact = self.a.core.store.get_contact(cid)
+        self.assertIsNone(contact.pending_vk)
+        self.assertNotIn("key_changed", [n for n, _d in self.a.events])
+        received = [m for c in self.b.core.store.contacts() for m in self.b.core.store.messages(c.conv)
+                    if m.kind == "text"]
+        self.assertEqual(received, [])
+
+    def test_ip_taken_while_contact_still_active(self):
+        """Même nom mais la clé de Bob a répondu il y a peu : c'est un autre poste (ou un second
+        ordinateur de Bob), pas une réinstallation. Pas d'alerte."""
+        cid = self.add(self.a, self.b)
+        self._replace_b("Bob")
+        self.a.core.send_text(f"c:{cid}", "secret")
+        self.assertTrue(wait_for(lambda: self.a.core.store.ips(cid) == []))
+        self.assertIsNone(self.a.core.store.get_contact(cid).pending_vk)
+
+    def test_misbound_contact_repaired(self):
+        """Le cas de Kévin : la fiche « Bob » d'Alice porte par erreur la clé de Chloé (IP reprise, clé
+        acceptée). Les messages de Bob arrivent dans une seconde fiche « Bob » ; ceux d'Alice partent
+        chez Chloé. La réparation réunit les deux fiches sur la clé de Bob."""
+        cid = self.add(self.a, self.b)
+        gid = self.a.core.create_group("Équipe", [cid])
+        self.assertTrue(wait_for(lambda: self.b.core.store.get_group(gid) is not None))
+        self.a.core.send_text(f"c:{cid}", "avant")
+        self.assertTrue(wait_for(lambda: self.b.texts(self.b.contact(self.a).conv) == ["avant"]))
+        # L'erreur : la fiche de Bob prend la clé de Chloé, et l'IP de Chloé.
+        self.a.core.store.set_vk(cid, self.c.vk)
+        self.a.core.store.clear_ips(cid)
+        self.a.core.store.add_ip(cid, "127.0.0.1")
+        self.a.core.store.set_port(cid, self.c.core.port)
+        self.assertIsNone(self.a.core.misbound_contact(cid))
+        # Bob écrit à Alice : son message arrive dans une nouvelle fiche « Bob ».
+        self.b.core.send_text(self.b.contact(self.a).conv, "tu me lis ?")
+        self.assertTrue(wait_for(lambda: self.a.contact(self.b) is not None
+                                 and self.a.texts(self.a.contact(self.b).conv) == ["tu me lis ?"]))
+        other = self.a.contact(self.b)
+        self.assertNotEqual(other.id, cid)
+        # Le poste de Chloé se présente (annonce ou poignée de main) : le nom ne correspond pas.
+        self.a.core.send_text(f"c:{cid}", "perdu")
+        self.assertTrue(wait_for(lambda: self.a.core.peer_names.get(self.c.vk) == "Chloé"))
+        self.assertEqual(self.a.core.misbound_contact(cid).id, other.id)
+        # Réparation
+        self.assertTrue(self.a.core.repair_contact(cid, other.id))
+        fixed = self.a.core.store.get_contact(cid)
+        self.assertEqual(fixed.vk, self.b.vk)
+        self.assertIsNone(self.a.core.store.get_contact(other.id))
+        self.assertIn("tu me lis ?", self.a.texts(f"c:{cid}"))
+        self.assertIn(cid, self.a.core.store.group_member_ids(gid))
+        self.assertIsNone(self.a.core.misbound_contact(cid))
+        self.a.core.send_text(f"c:{cid}", "réparé")
+        self.assertTrue(wait_for(lambda: "réparé" in self.b.texts(self.b.contact(self.a).conv)))
+        self.a.core.send_text(f"g:{gid}", "groupe ok")
+        self.assertTrue(wait_for(lambda: "groupe ok" in self.b.texts(f"g:{gid}")))
+
+    def test_same_name_people_not_flagged(self):
+        """Deux personnes du même nom, toutes deux actives : rien à réparer."""
+        cid = self.add(self.a, self.b)
+        self.c.core.set_name("Bob")
+        self.add(self.a, self.c)
+        self.a.core.send_text(f"c:{cid}", "x")
+        time.sleep(0.5)
+        self.assertIsNone(self.a.core.misbound_contact(cid))
 
     def test_group_create_add_member_and_chat(self):
         b_cid = self.add(self.a, self.b)

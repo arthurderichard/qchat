@@ -314,9 +314,15 @@ d'absent part à son retour, comme un message.
   bloque rejeu, réordonnancement et altération. Les clés éphémères sont jetées : un vol ultérieur
   de la clé d'identité ne permet pas de déchiffrer le trafic passé.
 - **Confiance au premier contact (TOFU)** : la clé est mémorisée à la première connexion. Si une autre
-  clé répond ensuite à l'une des IP d'un contact (réinstallation, IP réattribuée par DHCP, ou
-  usurpation), **les envois sont suspendus** et un bandeau demande de valider. Comparez les
-  **empreintes** (☰ › *Mon identité* et fiche du contact) de vive voix pour une vérification forte.
+  clé répond ensuite à l'une des IP d'un contact, rien ne lui est envoyé. Quand ce poste porte un
+  autre nom, ou que la clé connue du contact répond encore ces jours-ci, c'est une IP reprise
+  (DHCP, VPN) : elle est simplement oubliée pour ce contact. Sinon (même nom, ancienne clé muette
+  depuis plus de 3 jours : réinstallation ?), **les envois sont suspendus** et un bandeau demande de
+  valider. Comparez les **empreintes** (☰ › *Mon identité* et fiche du contact) de vive voix pour une
+  vérification forte.
+- **Conversation à réparer** (depuis la 1.14.2) : quand la clé d'une conversation se présente sous un
+  autre nom et qu'une seconde conversation au même nom reçoit les messages de la vraie personne, la
+  liste l'indique et un bandeau propose de réunir les deux sur le bon poste.
 - Les annonces UDP sont signées : personne ne peut s'attribuer les IP de quelqu'un d'autre.
 - Les fichiers transitent dans la même session chiffrée, par blocs de 192 Ko ; leur empreinte
   SHA-256 est vérifiée à l'arrivée et les noms de fichiers sont nettoyés (pas de `../`).

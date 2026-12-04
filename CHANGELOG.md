@@ -6,6 +6,19 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.14.2 — 2026-12-04
+
+- **Alerte de clé de sécurité visible** : quand une clé différente répond à l'adresse d'un contact, le
+  bandeau qui propose d'accepter la nouvelle clé ou de dire « C'est quelqu'un d'autre » ne s'affichait
+  pas. Il apparaît maintenant en haut de la conversation.
+- **Moins de fausses alertes** : quand l'adresse IP d'un contact a été reprise par le poste d'une autre
+  personne (Wi-Fi, VPN…), QChat l'oublie simplement au lieu de signaler un changement de clé. L'alerte
+  est gardée pour une vraie réinstallation (même nom, ancienne clé muette depuis plusieurs jours).
+- **Conversation à réparer** : si une conversation se retrouve reliée au poste d'une autre personne
+  alors qu'une seconde conversation au même nom reçoit les messages de la vraie personne, la liste
+  affiche « ⚠ Conversation à réparer ». Un bouton réunit les deux conversations, historique et groupes
+  compris, sur le bon poste.
+
 ## 1.14.1 — 2026-11-24
 
 - **Bouton de mise en forme** : le « Aa » de la barre de message, ainsi que le bouton code de la barre

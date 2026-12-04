@@ -48,6 +48,24 @@ FORMATS = (
 )
 
 
+def _reveal(widget):
+    """Affiche un widget créé avec no_show_all=True (show_all() seul l'ignore : il resterait caché)."""
+    widget.set_no_show_all(False)
+    widget.show_all()
+    widget.set_no_show_all(True)
+
+
+def _bar_label():
+    """Texte d'un bandeau d'alerte : large et coupé entre les mots (sinon, à côté des boutons, il se
+    réduit à une colonne d'une lettre)."""
+    lbl = _label("", wrap=True)
+    lbl.set_line_wrap_mode(Pango.WrapMode.WORD)
+    lbl.set_width_chars(24)
+    lbl.set_max_width_chars(110)
+    lbl.set_hexpand(True)
+    return lbl
+
+
 def _label(text="", css=None, xalign=0.0, wrap=False, selectable=False, markup=False):
     lbl = Gtk.Label(xalign=xalign)
     if markup:
@@ -526,12 +544,23 @@ class MainWindow(Gtk.ApplicationWindow):
         chat.pack_start(top, False, False, 0)
 
         self.infobar = Gtk.InfoBar(message_type=Gtk.MessageType.WARNING, no_show_all=True)
-        self.infobar_label = _label("", wrap=True)
+        self.infobar_label = _bar_label()
         self.infobar.get_content_area().add(self.infobar_label)
         self.infobar.add_button("Accepter la nouvelle clé", 1)
         self.infobar.add_button("C'est quelqu'un d'autre", 2)
         self.infobar.connect("response", self._on_infobar)
+        self.infobar.get_action_area().set_orientation(Gtk.Orientation.VERTICAL)
         chat.pack_start(self.infobar, False, False, 0)
+        # Fiche reliée au mauvais poste (IP reprise par quelqu'un d'autre, clé acceptée par erreur).
+        self.repair_bar = Gtk.InfoBar(message_type=Gtk.MessageType.WARNING, no_show_all=True)
+        self.repair_label = _bar_label()
+        self.repair_bar.get_content_area().add(self.repair_label)
+        self.repair_bar.add_button("Réparer la conversation", 1)
+        self.repair_bar.add_button("Ce sont deux personnes différentes", 2)
+        self.repair_bar.connect("response", self._on_repair_bar)
+        self.repair_bar.get_action_area().set_orientation(Gtk.Orientation.VERTICAL)
+        chat.pack_start(self.repair_bar, False, False, 0)
+        self._misbound_notified = set()
 
         self.msg_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.msg_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -706,6 +735,13 @@ class MainWindow(Gtk.ApplicationWindow):
     def _contact_subtitle(self, c, last):
         if c.pending_vk:
             return "⚠ Clé de sécurité modifiée"
+        if self._misbound(c):
+            if c.id not in self._misbound_notified:
+                self._misbound_notified.add(c.id)
+                self.app.notifier.notify(f"Conversation avec {c.name} à réparer",
+                                         f"Vos messages à {c.name} partent vers un autre poste. "
+                                         "Ouvrez la conversation pour la réparer.", c.conv)
+            return "⚠ Conversation à réparer"
         if last:
             return self._preview(last)
         ips = ", ".join(self.core.store.ips(c.id)) or "aucune IP"
@@ -745,9 +781,10 @@ class MainWindow(Gtk.ApplicationWindow):
             muted = bool(self.core.muted_until(c.conv))
             badge += 0 if muted else unread
             m = last_msg(c.conv)
-            entries.append(("contact", c.conv, c.name, self._contact_subtitle(c, m),
+            subtitle = self._contact_subtitle(c, m)
+            entries.append(("contact", c.conv, c.name, subtitle,
                             dict(when=_short_time(m.ts) if m else "", online=self.core.is_online(c.id),
-                                 unread=unread, warn=bool(c.pending_vk),
+                                 unread=unread, warn=subtitle.startswith("⚠"),
                                  image=self.core.avatar_path(c.conv), muted=muted)))
         for vk, peer in sorted(self.core.discovered.items(), key=lambda kv: kv[1]["name"].lower()):
             entries.append(("peer", vk, peer["name"], ", ".join(peer["ips"]), dict(online=True)))
@@ -860,6 +897,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         kind, ident = self.current.split(":", 1)
         self.infobar.hide()
+        self.repair_bar.hide()
         self._refresh_mute_button()
         for child in self.chat_avatar.get_children():
             self.chat_avatar.remove(child)
@@ -897,7 +935,18 @@ class MainWindow(Gtk.ApplicationWindow):
                     "C'est normal si cette personne a réinstallé QChat ; sinon il peut s'agir d'un autre "
                     "poste ayant récupéré l'IP, ou d'une usurpation. Vérifiez l'empreinte avec elle.\n"
                     f"Nouvelle empreinte : {fingerprint(c.pending_vk)}")
-                self.infobar.show_all()
+                _reveal(self.infobar)
+            other = self._misbound(c)
+            if other:
+                announced = self.core.peer_names.get(c.vk)
+                who = f"au poste de « {announced} »" if announced and announced != c.name else "à un poste muet"
+                self.repair_label.set_text(
+                    f"Cette conversation est reliée {who}, pas à celui de {c.name} : vos messages ne lui "
+                    f"parviennent pas. Ceux de {c.name} arrivent dans une autre conversation à son nom.\n"
+                    "Cela arrive quand son adresse IP a été reprise par un autre poste et que la « nouvelle "
+                    "clé » a été acceptée. Réparer réunit les deux conversations sur le bon poste.\n"
+                    f"Empreinte du bon poste : {fingerprint(other.vk)}")
+                _reveal(self.repair_bar)
 
     # -- sourdine -------------------------------------------------------------------
     def _refresh_mute_button(self):
@@ -2711,6 +2760,29 @@ class MainWindow(Gtk.ApplicationWindow):
         box.pack_start(sw, True, True, 0)
         dlg.show_all()
         dlg.connect("response", lambda d, _r: d.destroy())
+
+    def _misbound(self, c):
+        """Autre fiche du même nom si ``c`` est relié au mauvais poste (et que l'on n'a pas dit que ce
+        sont deux personnes différentes)."""
+        other = self.core.misbound_contact(c.id) if c.vk else None
+        if other and self.core.store.get_setting(f"not_misbound:{c.vk}:{other.vk}") == "1":
+            return None
+        return other
+
+    def _on_repair_bar(self, _bar, response):
+        if not self.current or not self.current.startswith("c:"):
+            return
+        c = self.core.store.get_contact(int(self.current[2:]))
+        other = self._misbound(c) if c else None
+        if other is None:
+            return
+        if response == 1:
+            self.core.repair_contact(c.id, other.id)
+        elif response == 2:
+            self.core.store.set_setting(f"not_misbound:{c.vk}:{other.vk}", "1")
+        self.repair_bar.hide()
+        self.refresh_sidebar()
+        self._refresh_chat_header()
 
     def _on_infobar(self, _bar, response):
         if not self.current or not self.current.startswith("c:"):

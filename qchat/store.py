@@ -271,6 +271,12 @@ class Store:
             self._x("UPDATE outbox SET contact_id=? WHERE contact_id=?", (dst, src))
             self._x("INSERT OR IGNORE INTO group_members SELECT gid, ? FROM group_members "
                     "WHERE contact_id=?", (dst, src))
+            self._x("UPDATE OR IGNORE receipts SET contact_id=? WHERE contact_id=?", (dst, src))
+            self._x("UPDATE OR IGNORE peer_mutes SET contact_id=?, conv=? WHERE contact_id=? AND conv=?",
+                    (dst, f"c:{dst}", src, f"c:{src}"))
+            self._x("UPDATE OR IGNORE peer_mutes SET contact_id=? WHERE contact_id=?", (dst, src))
+            for table in ("receipts", "peer_mutes", "group_members"):
+                self._x(f"DELETE FROM {table} WHERE contact_id=?", (src,))
             self._x("DELETE FROM contacts WHERE id=?", (src,))
 
     # -- IP -----------------------------------------------------------------
@@ -288,6 +294,14 @@ class Store:
             if seen:
                 self._x("UPDATE contact_ips SET last_seen=? WHERE contact_id=? AND ip=?",
                         (time.time(), cid, ip))
+
+    def last_seen_any(self, cid):
+        """Dernière fois que la clé du contact a répondu, toutes adresses confondues (0 : jamais)."""
+        row = self._q("SELECT MAX(last_seen) FROM contact_ips WHERE contact_id=?", (cid,))
+        return (row[0][0] if row else 0) or 0
+
+    def clear_ips(self, cid):
+        self._x("DELETE FROM contact_ips WHERE contact_id=?", (cid,))
 
     def remove_ip(self, cid, ip):
         self._x("DELETE FROM contact_ips WHERE contact_id=? AND ip=?", (cid, ip))
