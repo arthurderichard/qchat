@@ -157,6 +157,9 @@ class Message:
     deleted: float = None       # date de suppression par son auteur, None sinon
     mentions: list = None       # clés publiques des personnes mentionnées (@Nom), groupes seulement
     sticker: str = None         # emoji personnalisé (« c:<sha> ») si le message n'est que lui
+    parent: str = None          # pièce jointe d'un message composé : identifiant de ce message
+    parts: list = None          # message composé : textes (str) et pièces jointes ({"f": id}) dans l'ordre
+    wizz: str = None            # message envoyé comme interaction (« wizz » ou « poke ») : fenêtre animée
 
     def __post_init__(self):
         if isinstance(self.mentions, str):
@@ -165,6 +168,22 @@ class Message:
             except ValueError:
                 self.mentions = []
         self.mentions = self.mentions or []
+        if isinstance(self.parts, str):
+            try:
+                self.parts = json.loads(self.parts)
+            except ValueError:
+                self.parts = None
+        if not isinstance(self.parts, list) or not self.parts:
+            self.parts = None
+
+    @property
+    def part_ids(self):
+        """Pièces jointes d'un message composé, dans l'ordre (sans doublon)."""
+        ids = []
+        for p in self.parts or ():
+            if isinstance(p, dict) and p.get("f") not in ids:
+                ids.append(p["f"])
+        return ids
 
     @property
     def outgoing(self):
@@ -186,12 +205,14 @@ class Store:
     def _migrate(self):
         """Colonnes ajoutées après la création des premières bases."""
         for table, columns in (("messages", (("reply_to", "TEXT"), ("deleted", "REAL"), ("mentions", "TEXT"),
-                                             ("sticker", "TEXT"))),
+                                             ("sticker", "TEXT"), ("parent", "TEXT"), ("parts", "TEXT"),
+                                             ("wizz", "TEXT"))),
                                ("receipts", (("muted", "REAL"),))):
             cols = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns:
                 if name not in cols:
                     self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+        self._db.execute("CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent)")
 
     def close(self):
         with self._lock:
@@ -392,20 +413,27 @@ class Store:
     # -- messages -----------------------------------------------------------
     _M = ("SELECT id, conv, sender_id, kind, text, ts, status, "
           "(SELECT MAX(e.ts) FROM message_edits e WHERE e.msg_id = messages.id), reply_to, deleted, "
-          "mentions, sticker FROM messages")
+          "mentions, sticker, parent, parts, wizz FROM messages")
 
     def add_message(self, msg_id, conv, sender_id, text, ts, status, kind="text", unread=False,
-                    reply_to=None, mentions=None, sticker=None):
-        """Insère un message ; renvoie None si déjà connu (doublon)."""
+                    reply_to=None, mentions=None, sticker=None, parent=None, parts=None, wizz=None):
+        """Insère un message ; renvoie None si déjà connu (doublon). ``parent`` : la pièce jointe
+        appartient à ce message composé (elle n'apparaît pas seule dans la conversation)."""
         try:
             self._x("INSERT INTO messages (id, conv, sender_id, kind, text, ts, status, unread, reply_to, "
-                    "mentions, sticker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "mentions, sticker, parent, parts, wizz) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (msg_id, conv, sender_id, kind, text, ts, status, int(unread), reply_to,
-                     json.dumps(mentions) if mentions else None, sticker))
+                     json.dumps(mentions) if mentions else None, sticker, parent,
+                     json.dumps(parts) if parts else None, wizz))
         except sqlite3.IntegrityError:
             return None
         return Message(msg_id, conv, sender_id, kind, text, ts, status, reply_to=reply_to,
-                       mentions=list(mentions or []), sticker=sticker)
+                       mentions=list(mentions or []), sticker=sticker, parent=parent, parts=parts,
+                       wizz=wizz)
+
+    def children(self, msg_id):
+        """Pièces jointes reçues ou envoyées pour le message composé ``msg_id``."""
+        return [Message(*r) for r in self._q(self._M + " WHERE parent=? ORDER BY ts", (msg_id,))]
 
     def delete_message(self, msg_id, ts):
         """Supprime le contenu d'un message (texte, versions, réactions, pièce jointe) en gardant sa
@@ -424,7 +452,8 @@ class Store:
             return att.path if att else ""
 
     def messages(self, conv, limit=500):
-        rows = self._q(self._M + " WHERE conv=? ORDER BY ts DESC LIMIT ?", (conv, limit))
+        rows = self._q(self._M + " WHERE conv=? AND parent IS NULL ORDER BY ts DESC LIMIT ?",
+                       (conv, limit))
         return [Message(*r) for r in reversed(rows)]
 
     def get_message(self, msg_id):
@@ -435,11 +464,12 @@ class Store:
         self._x("UPDATE messages SET status=? WHERE id=?", (status, msg_id))
 
     def last_message(self, conv):
-        rows = self._q(self._M + " WHERE conv=? ORDER BY ts DESC LIMIT 1", (conv,))
+        rows = self._q(self._M + " WHERE conv=? AND parent IS NULL ORDER BY ts DESC LIMIT 1", (conv,))
         return Message(*rows[0]) if rows else None
 
     def unread_count(self, conv):
-        return self._q("SELECT COUNT(*) FROM messages WHERE conv=? AND unread=1", (conv,))[0][0]
+        return self._q("SELECT COUNT(*) FROM messages WHERE conv=? AND unread=1 AND parent IS NULL",
+                       (conv,))[0][0]
 
     def mark_read(self, conv):
         """Marque la conversation comme lue ; renvoie [(msg_id, expéditeur)] des messages qui ne

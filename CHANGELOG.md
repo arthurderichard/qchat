@@ -6,6 +6,32 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.15.0 — 2026-12-10
+
+- **Pièces jointes dans le message, comme dans Teams** : une image, un GIF ou un fichier ajouté (bouton
+  📎, glisser-déposer, Ctrl+V ou menu GIF) ne part plus tout de suite. Il prend place dans la zone de
+  saisie, là où se trouve le curseur : écrivez avant, après ou entre plusieurs pièces jointes, puis
+  Entrée envoie le tout en un seul message, dans l'ordre choisi.
+- **Déplacer et retirer** : faites glisser une image ou un fichier à la souris pour le placer ailleurs
+  dans le texte (ou Ctrl+X puis Ctrl+V). Retour arrière ou un clic droit › « Retirer » l'enlève ; le
+  clic droit propose aussi de l'ouvrir.
+- **Captures d'écran** : une image collée avec Ctrl+V rejoint directement le message en cours, sans
+  fenêtre de confirmation.
+- Un message avec pièces jointes ne se modifie pas ; le supprimer retire aussi ses pièces jointes, chez
+  vous et chez vos destinataires. Avec une version plus ancienne de QChat, vos contacts reçoivent le
+  texte et chaque pièce jointe séparément.
+- **Message en wizz ou en poke** : menu **⚡ Interactions** › « Écrire un message en wizz » (ou « en
+  poke »), ou tapez `/wizz` ou `/poke` suivi de votre message. Chez le destinataire, le message
+  s'ouvre dans la fenêtre animée du wizz ou du poke, au milieu de l'écran, au lieu d'une simple
+  notification. Dans la conversation, la bulle porte l'étiquette « ⚡ Wizz » ou « 👉 Poke ».
+- Un bandeau au-dessus de la zone de saisie rappelle que le message partira en interaction :
+  « Plutôt en poke » change de type, ✕ ou Échap revient à un message ordinaire. Les mêmes règles
+  anti-spam que pour les wizz s'appliquent (un toutes les 30 s).
+- **Images et GIF dans la fenêtre** : une image jointe à un message en wizz ou en poke s'affiche en
+  grand dans la fenêtre, et un GIF y est animé. Un autre fichier apparaît sous forme de carte (icône,
+  nom, taille) ; « +2 » signale les pièces jointes suivantes. Un clic sur l'image ouvre la
+  conversation. Si la fenêtre s'ouvre avant la fin de la réception, l'image s'y ajoute dès son arrivée.
+
 ## 1.14.4 — 2026-12-04
 
 - **Contacts en double réunis, même hors de portée** : une conversation reliée par erreur au poste de

@@ -123,6 +123,10 @@ modelbutton.destructive, modelbutton.destructive label { color: #e01b24; }
 .qchat .edit-bar { background-color: $input_bg; border-radius: 14px; padding: 2px 4px 2px 14px;
                    margin-bottom: 6px; border-left: 3px solid $accent; box-shadow: 0 1px 2px $shadow; }
 .qchat .edit-bar .edit-title { color: $accent; font-weight: bold; font-size: smaller; }
+.qchat .wizz-tag { font-weight: bold; font-size: smaller; color: #e5a50a; }
+.qchat .bubble.out .wizz-tag { color: #ffe08a; }
+.qchat .flag-bar { border-left-color: #e5a50a; }
+.qchat .flag-bar .edit-title { color: #e5a50a; }
 .qchat .quote { border-left: 3px solid $accent; border-radius: 4px; padding: 3px 8px;
                margin: 2px 0 4px 0; background-color: alpha($fg, 0.06); }
 .qchat .bubble.out .quote { background-color: alpha(#ffffff, 0.35); }

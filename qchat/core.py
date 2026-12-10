@@ -54,6 +54,7 @@ ANNOUNCE_MAX_AGE = 15 * 60
 MAX_FRAME = 256 * 1024
 MAX_TEXT = 16000
 MAX_FILE = 200 * 1024 * 1024
+MAX_PARTS = 32                  # pièces jointes d'un même message composé
 FILE_CHUNK = 192 * 1024
 MAX_NAME = 64
 CONNECT_TIMEOUT = 3
@@ -225,6 +226,21 @@ def detect_file(path, name):
 
 _MSG_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _clean_parts(parts):
+    """Ordre des éléments d'un message composé reçu, vérifié : textes et {"f": identifiant}."""
+    if not (isinstance(parts, list) and 0 < len(parts) <= 2 * MAX_PARTS + 1):
+        return None
+    out, budget = [], MAX_TEXT
+    for p in parts:
+        if isinstance(p, str):
+            if p and budget > 0:
+                out.append(p[:budget])
+                budget -= len(out[-1])
+        elif isinstance(p, dict) and isinstance(p.get("f"), str) and _MSG_ID.fullmatch(p["f"]):
+            out.append({"f": p["f"]})
+    return out if any(isinstance(p, dict) for p in out) else None
 
 
 def _clean_port(port):
@@ -842,16 +858,25 @@ class Core:
             return self.store.group_member_ids(ident)
         return [int(ident)]
 
-    def send_text(self, conv, text, reply_to=None, _sticker=None):
-        """Envoie un message texte ; ``reply_to`` : identifiant du message auquel il répond."""
+    def send_text(self, conv, text, reply_to=None, _sticker=None, _id=None, _ts=None, _parts=None, wizz=None):
+        """Envoie un message texte ; ``reply_to`` : identifiant du message auquel il répond.
+        ``wizz`` (« wizz » ou « poke ») : le message s'ouvre chez le destinataire dans la fenêtre
+        animée de l'interaction (soumis au même délai que les wizz : voir ``wizz_wait``)."""
         text = text.strip()[:MAX_TEXT]
         if not text:
             return None
-        msg_id = uuid.uuid4().hex
-        ts = time.time()
+        if wizz is not None and wizz not in WIZZ_KINDS:
+            wizz = "wizz"
+        msg_id = _id or uuid.uuid4().hex
+        ts = _ts or time.time()
         payload = {"t": "msg", "id": msg_id, "ts": ts, "text": text}
         if _sticker:
             payload["cemoji"] = _sticker[1]
+        if _parts:
+            payload["parts"] = _parts
+        if wizz:
+            payload["wizz"] = wizz
+            self._wizz_sent = time.time()
         mentions = []
         if conv.startswith("g:"):
             people = [(c.vk, c.name) for c in (self.store.get_contact(i)
@@ -867,7 +892,8 @@ class Core:
         targets = self._targets(conv, payload)
         msg = self.store.add_message(msg_id, conv, None, text, ts,
                                      "pending" if targets else "delivered", reply_to=reply_to,
-                                     mentions=mentions, sticker=_sticker[0] if _sticker else None)
+                                     mentions=mentions, sticker=_sticker[0] if _sticker else None,
+                                     parts=_parts, wizz=wizz)
         self.store.add_recipients(msg_id, targets)
         for cid in targets:
             self.store.enqueue(cid, payload, msg_id)
@@ -875,13 +901,10 @@ class Core:
         self.request_flush(targets)
         return msg
 
-    def send_file(self, conv, path, name=None):
-        """Partage un fichier (image ou autre) dans une conversation.
-
-        Le fichier est copié dans le dossier de QChat : l'envoi peut reprendre plus tard
-        (destinataire hors ligne) même si l'original est déplacé. Lève ValueError si le
-        fichier est illisible ou trop gros.
-        """
+    def _copy_file(self, path, name=None):
+        """Vérifie ``path`` et le copie dans le dossier de QChat (l'envoi peut reprendre plus tard,
+        destinataire hors ligne, même si l'original est déplacé). Renvoie (identifiant, nom, taille,
+        type, copie, empreinte). Lève ValueError si le fichier est illisible ou trop gros."""
         if not os.path.isfile(path):
             raise ValueError(f"« {os.path.basename(path)} » n'est pas un fichier.")
         size = os.path.getsize(path)
@@ -894,23 +917,97 @@ class Core:
         os.makedirs(dest_dir, mode=0o700)
         dest = os.path.join(dest_dir, name)
         digest = hashlib.sha256()
-        with open(path, "rb") as src, open(dest, "wb") as dst:
-            while chunk := src.read(FILE_CHUNK):
-                digest.update(chunk)
-                dst.write(chunk)
-        ts = time.time()
+        try:
+            with open(path, "rb") as src, open(dest, "wb") as dst:
+                while chunk := src.read(FILE_CHUNK):
+                    digest.update(chunk)
+                    dst.write(chunk)
+        except OSError:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise
+        return msg_id, name, size, mime, dest, digest.hexdigest()
+
+    def _queue_file(self, conv, copied, ts, parent=None):
+        msg_id, name, size, mime, dest, sha = copied
         payload = {"t": "file", "id": msg_id, "ts": ts, "name": name, "size": size, "mime": mime,
-                   "sha256": digest.hexdigest()}
+                   "sha256": sha}
+        if parent:
+            payload["parent"] = parent
         targets = self._targets(conv, payload)
-        msg = self.store.add_message(msg_id, conv, None, name, ts,
-                                     "pending" if targets else "delivered", kind="file")
+        msg = self.store.add_message(msg_id, conv, None, name, ts, "pending" if targets else "delivered",
+                                     kind="file", parent=parent)
         self.store.add_attachment(msg_id, name, size, mime, dest)
         self.store.add_recipients(msg_id, targets)
         for cid in targets:
             self.store.enqueue(cid, payload, msg_id)
+        return msg, targets
+
+    def send_file(self, conv, path, name=None):
+        """Partage un fichier (image ou autre) dans une conversation. Lève ValueError si le
+        fichier est illisible ou trop gros."""
+        msg, targets = self._queue_file(conv, self._copy_file(path, name), time.time())
         self._emit("message", message=msg)
         self.request_flush(targets)
         return msg
+
+    def send_message(self, conv, parts, reply_to=None, wizz=None):
+        """Message composé, comme dans Teams : du texte et des pièces jointes (images, GIF, fichiers)
+        dans l'ordre choisi. ``parts`` : suite de textes (str) et de fichiers ({"path": …, "name": …}).
+
+        Chaque pièce jointe voyage comme un fichier ordinaire marqué de son « parent » (les anciennes
+        versions l'affichent seule), puis le message lui-même, qui donne l'ordre des éléments.
+        Lève ValueError si un fichier est illisible ou trop gros : rien n'est alors envoyé."""
+        items = []
+        for p in parts:
+            if isinstance(p, str):
+                p = p.strip()
+                if not p:
+                    continue
+                if items and isinstance(items[-1], str):
+                    items[-1] += "\n" + p
+                    continue
+            items.append(p)
+        files = [p for p in items if not isinstance(p, str)]
+        texts = [p for p in items if isinstance(p, str)]
+        if not files:
+            return self.send_text(conv, "\n".join(texts), reply_to=reply_to, wizz=wizz)
+        if len(files) > MAX_PARTS:
+            raise ValueError(f"Un message peut contenir au plus {MAX_PARTS} pièces jointes.")
+        if len(files) == 1 and not texts and not reply_to and not wizz:
+            return self.send_file(conv, files[0]["path"], files[0].get("name"))
+        copies, layout = [], []
+        try:
+            for p in items:
+                if isinstance(p, str):
+                    layout.append(p[:MAX_TEXT])
+                else:
+                    copies.append(self._copy_file(p["path"], p.get("name")))
+                    layout.append({"f": copies[-1][0]})
+        except (ValueError, OSError):
+            for c in copies:
+                self._remove_attachment_file(c[4])
+            raise
+        text = "\n".join(texts)[:MAX_TEXT] or "📎 " + ", ".join(c[1] for c in copies)
+        msg_id = uuid.uuid4().hex
+        ts = time.time()
+        for c in copies:     # avant le message : chez le destinataire, il trouve ses pièces jointes
+            self._queue_file(conv, c, ts, parent=msg_id)
+        return self.send_text(conv, text, reply_to=reply_to, _id=msg_id, _ts=ts, _parts=layout, wizz=wizz)
+
+    def parts_of(self, m):
+        """Contenu d'un message composé, dans l'ordre : [("text", texte) | ("file", message de la pièce
+        jointe ou None si elle n'est pas encore arrivée)]. Seules les pièces jointes envoyées par
+        l'auteur du message, pour lui et dans sa conversation, sont reprises."""
+        out = []
+        for p in m.parts or ():
+            if isinstance(p, str):
+                out.append(("text", p))
+            elif isinstance(p, dict):
+                child = self.store.get_message(p.get("f"))
+                ok = (child and child.parent == m.id and child.conv == m.conv
+                      and child.sender_id == m.sender_id and child.kind == "file")
+                out.append(("file", child if ok else None))
+        return out
 
     # -- emojis personnalisés ---------------------------------------------------
     def _store_cemoji(self, data, name, mine):
@@ -1044,7 +1141,7 @@ class Core:
         m = self.store.get_message(msg_id)
         text = text.strip()[:MAX_TEXT]
         if (not m or not m.outgoing or m.kind != "text" or m.deleted is not None or not text
-                or text == m.text or m.sticker):
+                or text == m.text or m.sticker or m.parts):
             return False
         ts = max(time.time(), (m.edited or m.ts) + 0.001)
         self.store.edit_message(msg_id, text, ts)
@@ -1137,13 +1234,27 @@ class Core:
         if path is None:
             return False
         self._remove_attachment_file(path)
-        payload = {"t": "delete", "id": uuid.uuid4().hex, "ref": msg_id, "ts": ts}
-        targets = self._targets(m.conv, payload)
-        for cid in targets:
-            self.store.enqueue(cid, payload)
+        refs = [msg_id] + self._delete_children(m, ts)
+        for ref in refs:     # pièces jointes une à une aussi, pour les versions qui les affichent seules
+            payload = {"t": "delete", "id": uuid.uuid4().hex, "ref": ref, "ts": ts}
+            targets = self._targets(m.conv, payload)
+            for cid in targets:
+                self.store.enqueue(cid, payload)
         self._emit("deleted", msg_id=msg_id, incoming=False)
         self.request_flush(targets)
         return True
+
+    def _delete_children(self, m, ts):
+        """Supprime les pièces jointes du message composé ``m`` ; renvoie leurs identifiants."""
+        done = []
+        for child in self.store.children(m.id):
+            if child.sender_id != m.sender_id or child.conv != m.conv:
+                continue
+            path = self.store.delete_message(child.id, ts)
+            if path is not None:
+                self._remove_attachment_file(path)
+                done.append(child.id)
+        return done
 
     def _remove_attachment_file(self, path):
         """Efface la copie locale d'une pièce jointe (et son dossier dédié)."""
@@ -1167,9 +1278,11 @@ class Core:
         # Seul l'auteur peut supprimer, dans la conversation d'origine.
         if not m or m.conv != conv or m.sender_id != cid or m.kind == "system":
             return
-        path = self.store.delete_message(ref, min(ts, time.time() + 60))
+        ts = min(ts, time.time() + 60)
+        path = self.store.delete_message(ref, ts)
         if path is not None:
             self._remove_attachment_file(path)
+            self._delete_children(m, ts)
             self._emit("deleted", msg_id=ref, incoming=True)
 
     def send_wizz(self, conv, kind="wizz"):
@@ -1178,11 +1291,10 @@ class Core:
         Renvoie le nombre de secondes à attendre si le dernier wizz est trop récent, sinon 0.
         """
         kind = kind if kind in WIZZ_KINDS else "wizz"
-        now = time.time()
-        wait = self._wizz_sent + WIZZ_COOLDOWN - now
-        if wait > 0:
-            return max(1, int(wait + 0.999))
-        self._wizz_sent = now
+        wait = self.wizz_wait()
+        if wait:
+            return wait
+        now = self._wizz_sent = time.time()
         payload = {"t": "wizz", "id": uuid.uuid4().hex, "ts": now, "kind": kind}
         targets = self._targets(conv, payload)
         for cid in targets:
@@ -1190,6 +1302,21 @@ class Core:
         self._system(conv, f"Vous avez envoyé un {kind}.")
         self.request_flush(targets)
         return 0
+
+    def wizz_wait(self):
+        """Secondes à attendre avant le prochain wizz, poke ou message en interaction (0 : tout de suite)."""
+        wait = self._wizz_sent + WIZZ_COOLDOWN - time.time()
+        return max(1, int(wait + 0.999)) if wait > 0 else 0
+
+    def _wizz_popup(self, cid, ts):
+        """Une interaction reçue ouvre-t-elle la fenêtre animée ? Pas si elle arrive en retard
+        (destinataire hors ligne), ni plus d'une fois toutes les 30 s par contact."""
+        now = time.time()
+        fresh = isinstance(ts, (int, float)) and not isinstance(ts, bool) and now - ts <= WIZZ_MAX_AGE
+        if fresh and now - self._wizz_seen.get(cid, 0) >= WIZZ_COOLDOWN:
+            self._wizz_seen[cid] = now
+            return True
+        return False
 
     def _on_wizz(self, cid, obj):
         kind, ts = obj.get("kind"), obj.get("ts")
@@ -1205,12 +1332,8 @@ class Core:
         c = self.store.get_contact(cid)
         if not c:
             return
-        now = time.time()
-        fresh = (isinstance(ts, (int, float)) and not isinstance(ts, bool)
-                 and now - ts <= WIZZ_MAX_AGE)
         self._system(conv, f"{c.name} vous a envoyé un {kind}.")
-        if fresh and now - self._wizz_seen.get(cid, 0) >= WIZZ_COOLDOWN:
-            self._wizz_seen[cid] = now
+        if self._wizz_popup(cid, ts):
             self._emit("wizz", contact_id=cid, conv=conv, kind=kind)
 
     def _delete_files(self, conv):
@@ -1601,13 +1724,21 @@ class Core:
         card = obj.get("cemoji")
         if isinstance(card, dict) and text == f":{card.get('name')}:":
             sticker = self._accept_cemoji(card)
+        wizz = obj.get("wizz") if obj.get("wizz") in WIZZ_KINDS else None
         msg = self.store.add_message(msg_id, conv, cid, text[:MAX_TEXT], ts, "received", unread=True,
-                                     reply_to=reply, mentions=mentions, sticker=sticker)
+                                     reply_to=reply, mentions=mentions, sticker=sticker,
+                                     parts=None if sticker else _clean_parts(obj.get("parts")), wizz=wizz)
         if msg:
-            self._emit("message", message=msg, incoming=True)
+            popup = bool(wizz) and self._wizz_popup(cid, obj.get("ts"))
+            self._emit("message", message=msg, incoming=True, popup=popup)
+            if popup:
+                self._emit("wizz", contact_id=cid, conv=conv, kind=wizz, msg_id=msg_id)
 
     def _receive_file(self, cid, conn, meta):
         msg_id, name, size, sha = meta.get("id"), meta.get("name"), meta.get("size"), meta.get("sha256")
+        parent = meta.get("parent")
+        if not (isinstance(parent, str) and _MSG_ID.fullmatch(parent)):
+            parent = None
         if not (isinstance(msg_id, str) and _MSG_ID.fullmatch(msg_id) and isinstance(name, str)
                 and isinstance(size, int) and 0 <= size <= MAX_FILE and isinstance(sha, str)):
             raise ProtocolError("métadonnées de fichier invalides")
@@ -1648,7 +1779,8 @@ class Core:
                 os.unlink(tmp)
         ts = meta.get("ts")
         ts = min(ts, time.time() + 60) if isinstance(ts, (int, float)) else time.time()
-        msg = self.store.add_message(msg_id, conv, cid, name, ts, "received", kind="file", unread=True)
+        msg = self.store.add_message(msg_id, conv, cid, name, ts, "received", kind="file",
+                                     unread=parent is None, parent=parent)
         if msg:
             self.store.add_attachment(msg_id, name, size, mime, dest)
             self._emit("message", message=msg, incoming=True)
@@ -1723,7 +1855,8 @@ class Core:
         conv = f"g:{gid}" if gid is not None else f"c:{cid}"
         m = self.store.get_message(ref)
         # Seul l'auteur peut modifier, dans la conversation d'origine, un message texte.
-        if not text or not m or m.conv != conv or m.sender_id != cid or m.kind != "text" or m.sticker:
+        if (not text or not m or m.conv != conv or m.sender_id != cid or m.kind != "text" or m.sticker
+                or m.parts):
             return
         if self.store.edit_message(ref, text, min(ts, time.time() + 60)):
             self._emit("edited", msg_id=ref, incoming=True)

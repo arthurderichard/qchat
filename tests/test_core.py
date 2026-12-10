@@ -422,6 +422,57 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(any(n == "message" and d.get("incoming") and d["message"].kind == "file"
                             for n, d in self.b.events))
 
+    def test_composite_message(self):
+        cid = self.add(self.a, self.b)
+        png = b"\x89PNG\r\n\x1a\n" + os.urandom(800)
+        pdf = b"%PDF-1.4 " + os.urandom(500)
+        msg = self.a.core.send_message(f"c:{cid}", [
+            "Voici la capture :", {"path": self._file("capture.png", png)},
+            "  \n", "et le *rapport*", {"path": self._file("rapport.pdf", pdf), "name": "Rapport.pdf"}])
+        self.assertEqual(msg.text, "Voici la capture :\net le *rapport*")
+        # une seule ligne dans la conversation : les pièces jointes sont dans le message
+        shown = lambda node, conv: [m.id for m in node.core.store.messages(conv) if m.kind != "system"]
+        self.assertEqual(shown(self.a, f"c:{cid}"), [msg.id])
+        self.assertTrue(wait_for(lambda: self.a.core.store.get_message(msg.id).status == "delivered"))
+        conv_b = self.b.contact(self.a).conv
+        self.assertEqual(shown(self.b, conv_b), [msg.id])
+        got = [self.b.core.store.get_message(msg.id)]
+        self.assertEqual(self.b.core.store.unread_count(conv_b), 1)
+        parts = self.b.core.parts_of(got[0])
+        self.assertEqual([k for k, _v in parts], ["text", "file", "text", "file"])
+        self.assertEqual((parts[0][1], parts[2][1]), ("Voici la capture :", "et le *rapport*"))
+        for (_k, child), (name, data) in zip(parts[1::2], (("capture.png", png), ("Rapport.pdf", pdf))):
+            att = self.b.core.store.get_attachment(child.id)
+            with open(att.path, "rb") as f:
+                self.assertEqual((att.name, f.read()), (name, data))
+        # images seules : un seul message aussi, avec un texte de repli pour les anciennes versions
+        only = self.a.core.send_message(f"c:{cid}", [{"path": self._file("a.png", png)},
+                                                     {"path": self._file("b.png", png)}])
+        self.assertEqual(only.text, "📎 a.png, b.png")
+        self.assertTrue(wait_for(lambda: self.b.core.store.get_message(only.id) is not None))
+        # suppression : les pièces jointes partent avec le message, chez les deux
+        child_ids = only.part_ids
+        self.assertTrue(wait_for(lambda: all(self.b.core.store.get_attachment(i) for i in child_ids)))
+        paths = [self.b.core.store.get_attachment(i).path for i in child_ids]
+        self.a.core.delete_message(only.id)
+        self.assertTrue(wait_for(lambda: self.b.core.store.get_message(only.id).deleted is not None))
+        self.assertTrue(wait_for(lambda: not any(os.path.exists(p) for p in paths)))
+        self.assertIsNone(self.a.core.store.get_attachment(child_ids[0]))
+        # pas de modification d'un message composé ; un fichier seul reste un fichier ordinaire
+        self.assertFalse(self.a.core.edit_text(msg.id, "autre"))
+        single = self.a.core.send_message(f"c:{cid}", [{"path": self._file("c.png", png)}])
+        self.assertEqual((single.kind, single.parts), ("file", None))
+
+    def test_composite_parts_checked(self):
+        """Une pièce jointe désignée par le message doit venir de son auteur et lui être rattachée."""
+        cid = self.add(self.a, self.b)
+        other = self.a.core.send_file(f"c:{cid}", self._file("x.txt", b"x"))
+        self.assertIsNone(core._clean_parts(["texte seul"]))
+        self.assertEqual(core._clean_parts(["a", {"f": "../x"}, {"f": "abc"}, 3]), ["a", {"f": "abc"}])
+        fake = self.a.core.store.add_message("m1", f"c:{cid}", None, "t", time.time(), "delivered",
+                                             parts=["t", {"f": other.id}])
+        self.assertEqual(self.a.core.parts_of(fake), [("text", "t"), ("file", None)])
+
     def test_file_in_group_and_name_sanitized(self):
         b_cid = self.add(self.a, self.b)
         c_cid = self.add(self.a, self.c)
@@ -709,6 +760,32 @@ class CoreTest(unittest.TestCase):
                                         "kind": "wizz"})
         self.a.core.request_flush([cid])
         self.assertTrue(wait_for(lambda: "Alice vous a envoyé un wizz." in system(self.b, a_on_b.conv)))
+        self.assertEqual(len(wizz()), 1)
+
+    def test_message_as_interaction(self):
+        cid = self.add(self.a, self.b)
+        msg = self.a.core.send_text(f"c:{cid}", "Réunion dans 5 min !", wizz="poke")
+        self.assertEqual(msg.wizz, "poke")
+        self.assertGreater(self.a.core.wizz_wait(), 0)          # même délai que les wizz
+        self.assertGreater(self.a.core.send_wizz(f"c:{cid}"), 0)
+        wizz = lambda: [d for n, d in self.b.events if n == "wizz"]   # noqa: E731
+        self.assertTrue(wait_for(lambda: len(wizz()) == 1))
+        a_on_b = self.b.contact(self.a)
+        self.assertEqual(wizz()[0], {"contact_id": a_on_b.id, "conv": a_on_b.conv, "kind": "poke",
+                                     "msg_id": msg.id})
+        got = self.b.core.store.get_message(msg.id)
+        self.assertEqual((got.text, got.wizz), ("Réunion dans 5 min !", "poke"))
+        shown = [d for n, d in self.b.events if n == "message" and d["message"].id == msg.id]
+        self.assertTrue(shown[0]["popup"])
+        # second message en interaction dans les 30 s : gardé comme tel, mais sans fenêtre
+        self.a.core._wizz_sent = 0
+        files = self._file("plan.png", b"\x89PNG\r\n\x1a\n" + os.urandom(200))
+        second = self.a.core.send_message(f"c:{cid}", [{"path": files}], wizz="wizz")
+        self.assertIsNotNone(second.parts)          # un fichier seul en interaction : message composé
+        self.assertTrue(wait_for(lambda: self.b.core.store.get_message(second.id) is not None))
+        self.assertEqual(self.b.core.store.get_message(second.id).wizz, "wizz")
+        self.assertFalse([d for n, d in self.b.events if n == "message"
+                          and d["message"].id == second.id][0]["popup"])
         self.assertEqual(len(wizz()), 1)
 
     def test_wizz_group(self):

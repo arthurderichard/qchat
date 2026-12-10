@@ -23,7 +23,7 @@ Aucun serveur : chaque poste discute directement avec les autres.
 - **Photos de profil et de groupe**, synchronisées chez tous vos contacts, et affichées à côté des
   messages de chacun dans les groupes.
 - **GIF** : recherche et envoi de GIF depuis l'onglet *GIF* du bouton 😊, sans rien configurer (KLIPY).
-- **Wizz** : `/wizz` (ou `/poke`), ou le menu *Interactions* de la conversation, fait surgir chez le destinataire une fenêtre animée et sonore.
+- **Wizz** : `/wizz` (ou `/poke`), ou le menu *Interactions* de la conversation, fait surgir chez le destinataire une fenêtre animée et sonore. Un message peut aussi être envoyé en wizz ou en poke : il s'affiche dans cette fenêtre.
 - **Personnes identifiées par leurs IP**, avec **plusieurs IP par personne** (Wi-Fi, Ethernet…).
 - **File d'attente hors ligne** : un message à quelqu'un d'absent part automatiquement à son retour.
 - **Sourdine** d'une conversation pendant 1 h, 4 h ou 12 h, signalée aux autres participants.
@@ -208,7 +208,8 @@ version antérieure à 1.3.0 continuent d'afficher les initiales.
 **GIF** : onglet **GIF** du bouton 😊 de la barre de message (depuis la 1.14.0 ; bouton **GIF** séparé
 avant), prêt à l'emploi (aucune clé à saisir). Les tendances
 s'affichent, tapez pour chercher, survolez une vignette pour l'animer, cliquez (ou Entrée pour le premier
-résultat) pour envoyer : le GIF est téléchargé puis envoyé comme une image ordinaire, chiffrée — vos
+résultat) pour l'ajouter : le GIF est téléchargé puis placé dans le message en cours, comme une image
+ordinaire (Entrée l'envoie, chiffré) — vos
 contacts n'ont besoin ni d'Internet ni de rien d'autre. La recherche passe par le service KLIPY
 (api.klipy.com), avec le filtrage de contenu le plus strict ; c'est la seule fonction de QChat qui
 contacte Internet.
@@ -291,10 +292,28 @@ après quelques secondes. Anti-spam : un wizz ou poke toutes les 30 s au plus, t
 après son envoi (destinataire hors ligne) est simplement noté dans la conversation. Sous Wayland, c'est
 le bureau qui place la fenêtre (en général au centre de l'écran actif).
 
+**Message en interaction** (depuis la 1.15.0) : menu **⚡ Interactions** › *Écrire un message en wizz*
+(ou *en poke*), ou tapez `/wizz` ou `/poke` suivi du message. Un bandeau au-dessus de la zone de saisie
+le rappelle (« Plutôt en poke » change de type, ✕ ou Échap revient à un message ordinaire). Chez le
+destinataire, le texte s'affiche dans la fenêtre animée du wizz ou du poke, sous le titre, au lieu d'une
+simple notification ; dans la conversation, la bulle porte l'étiquette « ⚡ Wizz » ou « 👉 Poke ». Les
+pièces jointes sont acceptées : la première image s'affiche en grand dans la fenêtre (un GIF y est
+animé), sinon la carte du premier fichier, et « +N » signale les autres ; un clic sur l'image ouvre la
+conversation. Une pièce jointe encore en route s'ajoute à la fenêtre dès son arrivée. Mêmes règles anti-spam que les wizz : s'il faut patienter, le message
+reste dans la zone de saisie ; à la réception, au-delà d'une fenêtre par contact toutes les 30 s (ou en
+retard), il arrive comme un message ordinaire, avec son étiquette. Les versions antérieures le
+reçoivent comme un message ordinaire.
+
 **Images et fichiers** : bouton 📎, glisser-déposer n'importe où dans la fenêtre, ou Ctrl+V (fichiers copiés
-dans le gestionnaire de fichiers, ou capture d'écran — un aperçu demande confirmation). Les images
-s'affichent en miniature, et les GIF y sont animés ; chaque pièce jointe propose *Ouvrir*, *Enregistrer
-sous…* et *Afficher dans le dossier*.
+dans le gestionnaire de fichiers, ou capture d'écran). Comme dans Teams, rien ne part tout de suite
+(depuis la 1.15.0) : l'image, le GIF ou la carte du fichier prend place dans la zone de saisie, à
+l'emplacement du curseur. Écrivez autour, ajoutez-en d'autres (32 au plus), déplacez-les en les faisant
+glisser à la souris (ou Ctrl+X puis Ctrl+V), retirez-les avec Retour arrière ou par clic droit, puis
+Entrée envoie le tout en **un seul message**, dans l'ordre choisi. Les images s'affichent en miniature,
+et les GIF y sont animés ; chaque pièce jointe propose *Ouvrir*, *Enregistrer sous…* et *Afficher dans
+le dossier*. Un message avec pièces jointes ne se modifie pas (supprimez-le et renvoyez-le) ; le
+supprimer retire aussi ses pièces jointes. Les versions antérieures à 1.15.0 reçoivent le texte et
+chaque pièce jointe comme des messages séparés.
 
 **Visionneuse** : un clic sur une miniature (ou *Ouvrir*) affiche les images, les PDF et les fichiers
 texte dans QChat même. Zoom avec + / − / 0 (ajuster), Ctrl+molette ou double-clic sur une image ;

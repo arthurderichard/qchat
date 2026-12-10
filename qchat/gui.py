@@ -1,5 +1,6 @@
 """Interface GTK 3 de QChat."""
 
+import dataclasses
 import json
 import logging
 import os
@@ -17,11 +18,12 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 from . import __version__, changelog, emojis, gifdecode, gifencode, gifs, netutil, richtext, session, updater  # noqa: E402
-from .core import (DEFAULT_PORT, MAX_AVATAR, MAX_CEMOJI, Core, cemoji_name, is_custom,  # noqa: E402
-                   mention_pattern, sniff_mime, valid_emoji)
+from .core import (DEFAULT_PORT, MAX_AVATAR, MAX_CEMOJI, MAX_FILE, MAX_PARTS, Core, cemoji_name,  # noqa: E402
+                   is_custom, mention_pattern, sniff_mime, valid_emoji)
 from .reactfx import EmojiSprite, FxLayer  # noqa: E402
 from .crypto import fingerprint  # noqa: E402
 from .desktop import repair_user_icon_cache  # noqa: E402
@@ -270,7 +272,21 @@ RUN_GAP = 10 * 60           # au-delà, un nouveau message du même auteur repre
 PORT_WAIT = 15              # sous le service : délai d'attente d'un port encore occupé
 
 INTERACTIONS = [("wizz", "⚡  Wizz"), ("poke", "👉  Poke")]   # menu « Interactions » de l'en-tête
-WIZZ_COMMANDS = {"/wizz": "wizz", "/poke": "poke"}
+WIZZ_COMMANDS = {"/wizz": "wizz", "/poke": "poke"}     # seul : interaction ; suivi d'un texte : message
+WIZZ_TAGS = {"wizz": "⚡ Wizz", "poke": "👉 Poke"}       # étiquette d'un message envoyé en interaction
+
+
+def _unlink_quiet(path):
+    """Efface un fichier temporaire et son dossier dédié s'il est vide."""
+    try:
+        os.unlink(path)
+        os.rmdir(os.path.dirname(path))
+    except OSError:
+        pass
+
+
+def _shorten(text, n):
+    return text if len(text) <= n else text[:n - 1] + "…"
 
 
 def uuid_hex():
@@ -400,6 +416,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._text_labels = {}       # msg_id -> (texte, méta) des bulles affichées
         self._editing = None         # msg_id du message en cours de modification
         self._replying = None        # msg_id du message auquel on répond
+        self._flag = None            # message en cours marqué comme interaction (« wizz » / « poke »)
         self._rows = {}              # msg_id -> ligne de la liste (conversation affichée)
         self._run_first = {}         # msg_id -> premier d'une suite de messages du même auteur
         self._prev_msg = None        # dernier message affiché (regroupement par auteur)
@@ -407,6 +424,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._sel_label = None       # dernier texte de bulle cliqué (pour Ctrl+C)
         self._react_target = None    # message visé par le sélecteur d'emoji des réactions
         self._viewer = None          # visionneuse de pièces jointes ouverte
+        self._attachments = {}       # jeton -> pièce jointe du message en cours (chemin, nom, temporaire)
+        self._att_menu_target = None  # pièce jointe sous le clic droit (menu de la zone de saisie)
         self._last_day = None
         self._stick_bottom = True
         self._older = []            # messages plus anciens pas encore affichés (chargés en remontant)
@@ -509,8 +528,16 @@ class MainWindow(Gtk.ApplicationWindow):
         interactions = Gio.Menu()
         for kind, label in INTERACTIONS:
             interactions.append(label, f"win.interaction::{kind}")
+        # Message en interaction : le prochain message s'ouvre dans la fenêtre wizz/poke du destinataire.
+        as_message = Gio.Menu()
+        as_message.append("⚡  Écrire un message en wizz", "win.flag-interaction::wizz")
+        as_message.append("👉  Écrire un message en poke", "win.flag-interaction::poke")
+        interactions.append_section(None, as_message)
         action = Gio.SimpleAction.new("interaction", GLib.VariantType.new("s"))
         action.connect("activate", lambda _a, v: self._send_wizz(v.get_string()))
+        self.add_action(action)
+        action = Gio.SimpleAction.new("flag-interaction", GLib.VariantType.new("s"))
+        action.connect("activate", lambda _a, v: self._flag_interaction(v.get_string()))
         self.add_action(action)
         self.interactions_btn = Gtk.MenuButton(menu_model=interactions, valign=Gtk.Align.CENTER,
                                                tooltip_text="Wizz, poke…")
@@ -601,6 +628,28 @@ class MainWindow(Gtk.ApplicationWindow):
         reply_cancel.connect("clicked", lambda _b: self._cancel_reply())
         self.reply_bar.pack_start(reply_cancel, False, False, 0)
         area.pack_start(self.reply_bar, False, False, 0)
+        self.flag_bar = Gtk.Box(spacing=6, no_show_all=True)
+        for c in ("edit-bar", "flag-bar"):
+            self.flag_bar.get_style_context().add_class(c)
+        flag_texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.flag_title = _label("", "edit-title")
+        flag_texts.pack_start(self.flag_title, False, False, 0)
+        self.flag_sub = _label("", "subtitle")
+        self.flag_sub.set_ellipsize(Pango.EllipsizeMode.END)
+        flag_texts.pack_start(self.flag_sub, False, False, 0)
+        self.flag_bar.pack_start(flag_texts, True, True, 0)
+        self.flag_switch = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.flag_switch.set_relief(Gtk.ReliefStyle.NONE)
+        self.flag_switch.connect("clicked", lambda _b: self._flag_interaction(
+            "poke" if self._flag == "wizz" else "wizz"))
+        self.flag_bar.pack_start(self.flag_switch, False, False, 0)
+        flag_cancel = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.BUTTON)
+        flag_cancel.set_tooltip_text("Envoyer comme un message ordinaire (Échap)")
+        flag_cancel.set_valign(Gtk.Align.CENTER)
+        flag_cancel.get_style_context().add_class("round")
+        flag_cancel.connect("clicked", lambda _b: self._cancel_flag())
+        self.flag_bar.pack_start(flag_cancel, False, False, 0)
+        area.pack_start(self.flag_bar, False, False, 0)
         composer = Gtk.Box(spacing=2)
         composer.get_style_context().add_class("composer")
         attach = Gtk.Button.new_from_icon_name("mail-attachment-symbolic", Gtk.IconSize.BUTTON)
@@ -636,9 +685,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.input.set_top_margin(8)
         self.input.set_bottom_margin(8)
         self.input.connect("key-press-event", self._on_input_key)
+        self.input.connect("button-press-event", self._input_pressed)
+        self.input.connect("populate-popup", self._input_popup)
         in_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         in_scroll.set_propagate_natural_height(True)
-        in_scroll.set_max_content_height(140)
+        in_scroll.set_max_content_height(240)
         in_scroll.add(self.input)
         in_scroll.set_valign(Gtk.Align.CENTER)    # une seule ligne : centrée entre 📎 et envoyer
         placeholder = _label("Écrire un message…", "placeholder")
@@ -688,9 +739,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
         self.drag_dest_add_uri_targets()
         self.connect("drag-data-received", self._on_drop)
-        # Zone de saisie : un fichier déposé est envoyé (au lieu d'insérer son chemin) ;
-        # le texte glissé reste inséré normalement.
+        # Zone de saisie : un fichier déposé est joint au message (au lieu d'insérer son chemin) ;
+        # le texte glissé reste inséré normalement. Le contenu de la zone elle-même (texte et pièces
+        # jointes déplacés à la souris) passe en premier, sans perdre les pièces jointes.
         targets = Gtk.TargetList.new([])
+        targets.add(Gdk.Atom.intern("GTK_TEXT_BUFFER_CONTENTS", False), Gtk.TargetFlags.SAME_APP, 3)
         targets.add_uri_targets(1)
         targets.add_text_targets(2)
         self.input.drag_dest_set_target_list(targets)
@@ -712,6 +765,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def _preview(self, m):
         """Aperçu d'un message pour la barre latérale."""
         text = " ".join((f"📎 {m.text}" if m.kind == "file" else richtext.plain(m.text)).split())
+        if m.wizz:
+            text = f"{WIZZ_TAGS.get(m.wizz, '⚡').split()[0]} {text}"
         if m.deleted is not None:
             text = "Message supprimé"
         if m.kind == "system":
@@ -849,6 +904,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._sel_label = None
         self._cancel_edit()
         self._cancel_reply()
+        self._cancel_flag()
         self._last_day = None
         self._anchor = None
         for row in self.msg_list.get_children():
@@ -1031,6 +1087,11 @@ class MainWindow(Gtk.ApplicationWindow):
         first = self._run_first.get(m.id, True)
         if in_group and first:
             bubble.pack_start(_label(self._sender_name(m.sender_id), "sender"), False, False, 0)
+        if m.wizz and m.deleted is None:
+            tag = _label(WIZZ_TAGS.get(m.wizz, WIZZ_TAGS["wizz"]), "wizz-tag")
+            tag.set_tooltip_text(f"Envoyé en {m.wizz} : ouvert dans la fenêtre {m.wizz} du destinataire"
+                                 if m.outgoing else f"Message reçu en {m.wizz}")
+            bubble.pack_start(tag, False, False, 0)
         if m.deleted is not None:
             ctx.add_class("deleted")
             bubble.pack_start(_label("🚫  Message supprimé par son auteur", "deleted-text"), False, False, 0)
@@ -1043,16 +1104,13 @@ class MainWindow(Gtk.ApplicationWindow):
         sticker = m.sticker and self.core.custom_emoji(m.sticker)
         if m.kind == "file":
             bubble.pack_start(self._attachment_widget(m), False, False, 0)
+        elif m.parts:
+            bubble.pack_start(self._composite_widget(m, bubble), False, False, 0)
         elif sticker:
             ctx.add_class("jumbo-bubble")
             bubble.pack_start(self._sticker_widget(m.sticker, *sticker[:2]), False, False, 0)
         else:
-            text = _label("", "msg-text", wrap=True, selectable=True)
-            text.set_track_visited_links(False)
-            self._set_message_text(text, bubble, m)
-            text.set_max_width_chars(60)
-            text.set_can_focus(False)
-            text.connect("button-press-event", lambda w, _e: setattr(self, "_sel_label", w) and False)
+            text = self._text_widget(m, bubble)
             bubble.pack_start(text, False, False, 0)
         meta = _label("", "meta", xalign=1.0)
         bubble.meta = meta
@@ -1063,10 +1121,34 @@ class MainWindow(Gtk.ApplicationWindow):
         bubble.pack_start(meta, False, False, 0)
         if m.outgoing:
             self._status_labels[m.id] = meta
-        if m.kind == "text" and not sticker:
+        if m.kind == "text" and not sticker and not m.parts:
             self._text_labels[m.id] = (text, meta)
         widget = self._with_reactions(m, bubble)
         return (self._with_avatar(m, widget, first) if in_group else widget), halign
+
+    def _text_widget(self, m, bubble):
+        text = _label("", "msg-text", wrap=True, selectable=True)
+        text.set_track_visited_links(False)
+        self._set_message_text(text, bubble, m)
+        text.set_max_width_chars(60)
+        text.set_can_focus(False)
+        text.connect("button-press-event", lambda w, _e: setattr(self, "_sel_label", w) and False)
+        return text
+
+    def _composite_widget(self, m, bubble):
+        """Message composé : textes et pièces jointes (images, GIF, fichiers) dans l'ordre choisi par
+        l'auteur. Une pièce jointe pas encore arrivée est signalée, la bulle se complète à son arrivée."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for kind, value in self.core.parts_of(m):
+            if kind == "text":
+                part = dataclasses.replace(m, text=value, parts=None)
+                box.pack_start(self._text_widget(part, bubble), False, False, 0)
+                bubble.get_style_context().remove_class("jumbo-bubble")
+            elif value is None:
+                box.pack_start(_label("📎  Pièce jointe en cours de réception…", "meta"), False, False, 0)
+            elif value.deleted is None:
+                box.pack_start(self._attachment_widget(value), False, False, 0)
+        return box
 
     def _with_avatar(self, m, widget, first):
         """Groupe : photo de l'auteur à gauche de son message (une fois par suite de messages)."""
@@ -1561,7 +1643,7 @@ class MainWindow(Gtk.ApplicationWindow):
             actions.append(("Répondre", self._start_reply))
         if m and m.kind == "text":
             actions.append(("Copier le texte", self._copy_text))
-        if m and m.outgoing and m.kind == "text" and not m.sticker:
+        if m and m.outgoing and m.kind == "text" and not m.sticker and not m.parts:
             actions.append(("Modifier", self._start_edit))
         known = self.core.custom_emoji(m.sticker) if m and m.sticker else None
         if known and not known[2]:
@@ -1843,12 +1925,15 @@ class MainWindow(Gtk.ApplicationWindow):
             self._open_file(att.path)
             return
         items, index = [], 0
-        for m in self.core.store.messages(self.current or "", limit=500):
-            a = self.core.store.get_attachment(m.id) if m.kind == "file" else None
-            if a and (a.msg_id == msg_id or os.path.isfile(a.path) and viewable_kind(a.path, a.mime)):
-                if a.msg_id == msg_id:
-                    index = len(items)
-                items.append({"path": a.path, "name": a.name, "mime": a.mime, "size": a.size, "att": a})
+        for shown in self.core.store.messages(self.current or "", limit=500):
+            files = ([c for kind, c in self.core.parts_of(shown) if kind == "file" and c] if shown.parts
+                     else [shown] if shown.kind == "file" else [])
+            for m in files:
+                a = self.core.store.get_attachment(m.id)
+                if a and (a.msg_id == msg_id or os.path.isfile(a.path) and viewable_kind(a.path, a.mime)):
+                    if a.msg_id == msg_id:
+                        index = len(items)
+                    items.append({"path": a.path, "name": a.name, "mime": a.mime, "size": a.size, "att": a})
         if not items:
             items = [{"path": att.path, "name": att.name, "mime": att.mime, "size": att.size, "att": att}]
         if self._viewer is None:
@@ -1904,41 +1989,268 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self.current:
             return
         chooser = Gtk.FileChooserNative(title="Joindre des fichiers", transient_for=self,
-                                        action=Gtk.FileChooserAction.OPEN, accept_label="Envoyer")
+                                        action=Gtk.FileChooserAction.OPEN, accept_label="Joindre")
         chooser.set_select_multiple(True)
         if chooser.run() == Gtk.ResponseType.ACCEPT:
-            self._send_files(chooser.get_filenames())
+            self._attach(chooser.get_filenames())
         chooser.destroy()
 
-    def _send_files(self, paths, cleanup=False, conv=None):
-        """Envoie en arrière-plan (la copie d'un gros fichier ne bloque pas l'interface)."""
-        conv = conv or self.current
-        if not conv or not paths:
+    # -- pièces jointes dans le message en cours ---------------------------------------
+    # Comme dans Teams, une image, un GIF ou un fichier ajouté (bouton 📎, glisser-déposer, Ctrl+V,
+    # menu GIF) n'est pas envoyé tout de suite : il prend place dans la zone de saisie, au milieu du
+    # texte. On écrit autour, on le déplace (cliquer-glisser, ou couper-coller) et on le retire comme
+    # un caractère (Retour arrière, Suppr, clic droit). Entrée envoie le tout en un seul message.
+    # Chaque pièce jointe est une petite image (aperçu ou carte du fichier) marquée d'un jeton qui
+    # renvoie au fichier dans ``self._attachments``.
+    ATT_KEY = "x-qchat-att"
+
+    def _attach(self, paths, cleanup=False):
+        """Ajoute des fichiers au message en cours, à l'emplacement du curseur."""
+        if not paths:
             return
+        if not self.current:
+            self._error("Aucune conversation ouverte",
+                        "Choisissez d'abord la personne ou le groupe à qui envoyer ces fichiers.")
+            return
+        if self._editing:
+            self._error("Modification en cours",
+                        "Terminez ou annulez la modification du message avant d'ajouter des fichiers.")
+            return
+        errors, ready = [], []
+        for path in paths:
+            name = os.path.basename(path)
+            if not os.path.isfile(path):
+                errors.append(f"« {name} » n'est pas un fichier.")
+            elif os.path.getsize(path) > MAX_FILE:
+                errors.append(f"« {name} » dépasse la taille maximale ({MAX_FILE // (1024 * 1024)} Mo).")
+            else:
+                ready.append(path)
+                continue
+            if cleanup:
+                _unlink_quiet(path)
+        if len(ready) + len(self._attachment_tokens()) > MAX_PARTS:
+            errors.append(f"Un message peut contenir au plus {MAX_PARTS} pièces jointes.")
+            for path in ready[MAX_PARTS - len(self._attachment_tokens()):]:
+                if cleanup:
+                    _unlink_quiet(path)
+            ready = ready[:max(0, MAX_PARTS - len(self._attachment_tokens()))]
+        if ready:
+            buf = self.input.get_buffer()
+            buf.begin_user_action()
+            if buf.get_has_selection():
+                buf.delete_selection(True, True)
+            it = buf.get_iter_at_mark(buf.get_insert())
+            if not it.starts_line():
+                buf.insert(it, "\n")
+            for i, path in enumerate(ready):
+                token = uuid_hex()
+                pixbuf = self._attachment_chip(path)
+                pixbuf.set_option(self.ATT_KEY, token)
+                self._attachments[token] = {"path": path, "name": os.path.basename(path), "cleanup": cleanup}
+                if i:
+                    buf.insert(it, " ")
+                buf.insert_pixbuf(it, pixbuf)
+            if it.is_end() or not it.ends_line():
+                buf.insert(it, "\n")
+            buf.place_cursor(it)
+            buf.end_user_action()
+            self.input.scroll_mark_onscreen(buf.get_insert())
+        self.input.grab_focus()
+        if errors:
+            self._error("Certains fichiers n'ont pas été ajoutés", "\n".join(errors))
+
+    def _attachment_chip(self, path):
+        """Aperçu d'une pièce jointe dans la zone de saisie : l'image réduite, ou une carte avec
+        l'icône, le nom et la taille du fichier."""
+        mime = sniff_mime(path) or Gio.content_type_guess(path, None)[0] or "application/octet-stream"
+        if mime.startswith("image/"):
+            try:
+                pixbuf = load_pixbuf(path, 200, 110)
+                return pixbuf.apply_embedded_orientation() or pixbuf
+            except GLib.Error:
+                pass
+        scale = 1
+        w, h = 250, 52
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, w * scale, h * scale)
+        cr = cairo.Context(surface)
+        cr.scale(scale, scale)
+        fg = self.input.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        r = 8
+        cr.new_sub_path()
+        cr.arc(w - r - 0.5, r + 0.5, r, -1.5708, 0)
+        cr.arc(w - r - 0.5, h - r - 0.5, r, 0, 1.5708)
+        cr.arc(r + 0.5, h - r - 0.5, r, 1.5708, 3.1416)
+        cr.arc(r + 0.5, r + 0.5, r, 3.1416, 4.7124)
+        cr.close_path()
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.07)
+        cr.fill_preserve()
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.22)
+        cr.set_line_width(1)
+        cr.stroke()
+        icon_px = 32
+        info = Gtk.IconTheme.get_default().lookup_by_gicon(
+            Gio.content_type_get_icon(Gio.content_type_from_mime_type(mime) or mime), icon_px,
+            Gtk.IconLookupFlags.FORCE_SIZE)
+        try:
+            icon = info.load_icon() if info else None
+        except GLib.Error:
+            icon = None
+        if icon:
+            Gdk.cairo_set_source_pixbuf(cr, icon, 10, (h - icon_px) / 2)
+            cr.paint()
+        layout = PangoCairo.create_layout(cr)
+        options = cairo.FontOptions()       # fond transparent : lissage en niveaux de gris
+        options.set_antialias(cairo.ANTIALIAS_GRAY)
+        PangoCairo.context_set_font_options(layout.get_context(), options)
+        layout.set_font_description(self.input.get_style_context().get_font(Gtk.StateFlags.NORMAL))
+        layout.set_width((w - 62) * Pango.SCALE)
+        layout.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        layout.set_markup(f"<b>{GLib.markup_escape_text(os.path.basename(path))}</b>\n"
+                          f"<small>{GLib.markup_escape_text(_human_size(os.path.getsize(path)))}</small>", -1)
+        _lw, lh = layout.get_pixel_size()
+        cr.move_to(52, (h - lh) / 2)
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, fg.alpha)
+        PangoCairo.show_layout(cr, layout)
+        surface.flush()
+        return Gdk.pixbuf_get_from_surface(surface, 0, 0, w * scale, h * scale)
+
+    def _attachment_token(self, it):
+        pixbuf = it.get_pixbuf()
+        token = pixbuf.get_option(self.ATT_KEY) if pixbuf is not None else None
+        return token if token in self._attachments else None
+
+    def _attachment_tokens(self):
+        buf = self.input.get_buffer()
+        it, tokens = buf.get_start_iter(), []
+        while not it.is_end():
+            token = self._attachment_token(it)
+            if token:
+                tokens.append(token)
+            it.forward_char()
+        return tokens
+
+    def _input_parts(self):
+        """Contenu à envoyer : textes (mise en forme retranscrite en marques) et pièces jointes,
+        dans l'ordre de la zone de saisie."""
+        buf = self.input.get_buffer()
+        it = buf.get_start_iter()
+        parts, chars = [], []
+        while not it.is_end():
+            token = self._attachment_token(it)
+            if token:
+                parts.append(richtext.serialize(chars))
+                chars = []
+                parts.append(dict(self._attachments[token], token=token))
+            elif it.get_pixbuf() is None:        # image collée d'ailleurs, sans fichier : ignorée
+                styles, url = self._tags_at(it)
+                chars.append((it.get_char(), frozenset(styles), url))
+            it.forward_char()
+        parts.append(richtext.serialize(chars))
+        return parts
+
+    def _attachment_at(self, x, y):
+        """Pièce jointe sous le pointeur (coordonnées de la zone de saisie) : (début, jeton) ou None."""
+        bx, by = self.input.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        over, it = self.input.get_iter_at_location(bx, by)
+        for cand in (it, it.copy()):
+            if cand is not it:
+                if not cand.backward_char():
+                    continue
+            token = self._attachment_token(cand)
+            rect = self.input.get_iter_location(cand)
+            if token and rect.x <= bx < rect.x + max(rect.width, 1) and rect.y <= by < rect.y + rect.height:
+                return cand, token
+        return None
+
+    def _input_pressed(self, _w, event):
+        """Clic sur une pièce jointe de la zone de saisie : elle est sélectionnée, on peut alors la
+        faire glisser ailleurs dans le texte. Clic droit : menu pour la retirer ou l'ouvrir."""
+        found = self._attachment_at(event.x, event.y) if event.type == Gdk.EventType.BUTTON_PRESS else None
+        self._att_menu_target = None
+        if not found:
+            return False
+        it, token = found
+        end = it.copy()
+        end.forward_char()
+        buf = self.input.get_buffer()
+        if event.button == 1:
+            sel = buf.get_selection_bounds()
+            if not (sel and sel[0].compare(it) <= 0 and sel[1].compare(end) >= 0):
+                buf.select_range(it, end)
+            return False         # GTK prend la suite : glisser déplace la sélection
+        if event.button == 3:
+            self._att_menu_target = (buf.create_mark(None, it, True), token)
+        return False
+
+    def _input_popup(self, _w, menu):
+        """Menu contextuel de la zone de saisie : actions sur la pièce jointe cliquée."""
+        target, self._att_menu_target = self._att_menu_target, None
+        if not target or not isinstance(menu, Gtk.Menu):
+            return
+        mark, token = target
+        att = self._attachments.get(token)
+        if not att:
+            return
+        items = [("Retirer « %s »" % _shorten(att["name"], 40), lambda: self._remove_attachment(mark)),
+                 ("Ouvrir", lambda: self._open_file(att["path"]))]
+        menu.prepend(Gtk.SeparatorMenuItem())
+        for label, fn in reversed(items):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _i, fn=fn: fn())
+            menu.prepend(item)
+        menu.show_all()
+
+    def _remove_attachment(self, mark):
+        buf = self.input.get_buffer()
+        if mark.get_deleted():
+            return
+        it = buf.get_iter_at_mark(mark)
+        buf.delete_mark(mark)
+        if self._attachment_token(it):
+            end = it.copy()
+            end.forward_char()
+            buf.delete(it, end)
+
+    def _forget_attachments(self, keep=()):
+        """Oublie les pièces jointes qui ne sont plus dans la zone de saisie (fichiers temporaires
+        effacés : captures collées, GIF téléchargés)."""
+        present = set(self._attachment_tokens()) | set(keep)
+        for token in [t for t in self._attachments if t not in present]:
+            att = self._attachments.pop(token)
+            if att["cleanup"]:
+                _unlink_quiet(att["path"])
+
+    def discard_attachments(self):
+        """Fermeture de QChat : les fichiers temporaires du message en cours sont effacés."""
+        for att in self._attachments.values():
+            if att["cleanup"]:
+                _unlink_quiet(att["path"])
+        self._attachments.clear()
+
+    def _send_parts(self, parts, wizz=None):
+        """Envoie le message composé en arrière-plan (la copie d'un gros fichier ne bloque pas
+        l'interface) ; les fichiers temporaires sont effacés une fois copiés."""
+        conv, reply = self.current, self._replying
+        tokens = [p["token"] for p in parts if isinstance(p, dict)]
+        temps = [self._attachments.pop(t) for t in dict.fromkeys(tokens)]
         self._stick_bottom = True
 
         def work():
-            errors = []
-            for path in paths:
-                try:
-                    self.core.send_file(conv, path)
-                except (ValueError, OSError) as e:
-                    errors.append(str(e) if isinstance(e, ValueError)
-                                  else f"{os.path.basename(path)} : {e.strerror}")
-                finally:
-                    if cleanup:
-                        try:
-                            os.unlink(path)
-                        except OSError:
-                            pass
-            if errors:
-                GLib.idle_add(lambda: self._error("Certains fichiers n'ont pas été envoyés",
-                                                  "\n".join(errors)) and False)
+            try:
+                self.core.send_message(conv, parts, reply_to=reply, wizz=wizz)
+            except (ValueError, OSError) as e:
+                why = (str(e) if isinstance(e, ValueError)
+                       else f"{os.path.basename(e.filename or '')} : {e.strerror}")
+                GLib.idle_add(lambda: self._error("Le message n'a pas été envoyé", why) and False)
+            finally:
+                for att in temps:
+                    if att["cleanup"]:
+                        _unlink_quiet(att["path"])
 
         threading.Thread(target=work, daemon=True).start()
 
     def _send_gif(self, item):
-        """Télécharge le GIF choisi puis l'envoie comme une pièce jointe ordinaire."""
+        """Télécharge le GIF choisi puis l'ajoute au message en cours."""
         conv = self.current
         if not conv:
             return
@@ -1947,24 +2259,30 @@ class MainWindow(Gtk.ApplicationWindow):
             try:
                 data = gifs.download(item["url"])
             except gifs.GifError as e:
-                GLib.idle_add(lambda: self._error("Impossible d'envoyer le GIF", str(e)) and False)
+                GLib.idle_add(lambda: self._error("Impossible d'ajouter le GIF", str(e)) and False)
                 return
             tmp_dir = os.path.join(self.core.home, "tmp", uuid_hex())
             os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
             path = os.path.join(tmp_dir, gifs.filename(item["title"]))
             with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
                 f.write(data)
-            GLib.idle_add(lambda: self._send_files([path], cleanup=True, conv=conv) and False)
+
+            def done():
+                if self.current == conv:
+                    self._attach([path], cleanup=True)
+                else:
+                    _unlink_quiet(path)
+                return False
+            GLib.idle_add(done)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_drag_motion(self, *_a):
+    def _on_drag_motion(self, _w, ctx, *_a):
+        if "text/uri-list" not in [t.name() for t in ctx.list_targets()]:
+            return False        # texte ou pièce jointe déplacé dans la zone de saisie
         if not self.drop_hint.get_visible():
             if self.current:
-                kind, ident = self.current.split(":", 1)
-                target = (self.core.store.get_group(ident) if kind == "g"
-                          else self.core.store.get_contact(int(ident)))
-                self.drop_hint.set_text(f"📎  Déposez ici pour envoyer à {target.name if target else '…'}")
+                self.drop_hint.set_text("📎  Déposez ici pour joindre au message")
             else:
                 self.drop_hint.set_text("Ouvrez d'abord une conversation pour y déposer des fichiers")
             self.drop_hint.show()
@@ -1974,17 +2292,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drop_hint.hide()
         paths = [Gio.File.new_for_uri(u).get_path() for u in data.get_uris() or []]
         paths = [p for p in paths if p]
-        if paths and not self.current:
-            self._error("Aucune conversation ouverte",
-                        "Choisissez d'abord la personne ou le groupe à qui envoyer ces fichiers.")
-        else:
-            self._send_files(paths)
+        self._attach(paths)
 
     def _on_drop(self, _w, _ctx, _x, _y, data, _info, _time):
         self._drop_paths(data)
 
     def _on_input_drop(self, widget, ctx, _x, _y, data, info, time_):
-        if info == 1:     # fichiers : on les envoie au lieu d'insérer leur chemin dans la saisie
+        if info == 1:     # fichiers : joints au message au lieu d'insérer leur chemin dans la saisie
             widget.stop_emission_by_name("drag-data-received")
             Gtk.drag_finish(ctx, True, False, time_)
             self._drop_paths(data)
@@ -2004,31 +2318,18 @@ class MainWindow(Gtk.ApplicationWindow):
         if uris:
             paths = [p for p in (Gio.File.new_for_uri(u).get_path() for u in uris) if p]
             if paths:
-                self._send_files(paths)
+                self._attach(paths)
                 return True
         if cb.wait_is_image_available() and not cb.wait_is_text_available():
             pixbuf = cb.wait_for_image()
-            if pixbuf and self._confirm_image(pixbuf):
-                tmp_dir = os.path.join(self.core.home, "tmp")
+            if pixbuf:
+                tmp_dir = os.path.join(self.core.home, "tmp", uuid_hex())
                 os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
                 path = os.path.join(tmp_dir, time.strftime("capture-%Y%m%d-%H%M%S.png"))
                 pixbuf.savev(path, "png", [], [])
-                self._send_files([path], cleanup=True)
+                self._attach([path], cleanup=True)
             return True
         return False
-
-    def _confirm_image(self, pixbuf):
-        dlg, box = _dialog(self, "Envoyer cette image ?", "Envoyer")
-        w, h = pixbuf.get_width(), pixbuf.get_height()
-        scale = min(1.0, 400 / w, 300 / h)
-        preview = pixbuf.scale_simple(max(1, int(w * scale)), max(1, int(h * scale)),
-                                      GdkPixbuf.InterpType.BILINEAR)
-        box.pack_start(Gtk.Image.new_from_pixbuf(preview), False, False, 0)
-        box.pack_start(_label(f"{w} × {h} pixels", "subtitle", xalign=0.5), False, False, 0)
-        dlg.show_all()
-        ok = dlg.run() == Gtk.ResponseType.OK
-        dlg.destroy()
-        return ok
 
     def _on_input_key(self, _w, event):
         if not event.is_modifier:
@@ -2055,6 +2356,9 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
         if event.keyval == Gdk.KEY_Escape and self._replying:
             self._cancel_reply()
+            return True
+        if event.keyval == Gdk.KEY_Escape and self._flag:
+            self._cancel_flag()
             return True
         buf = self.input.get_buffer()
         if (event.keyval == Gdk.KEY_Up and not self._editing and self.current
@@ -2168,7 +2472,7 @@ class MainWindow(Gtk.ApplicationWindow):
         quelles (elles seront cliquables à l'arrivée)."""
         self._fmt_pending = False
         buf = self.input.get_buffer()
-        text = buf.get_text(*buf.get_bounds(), False)
+        text = buf.get_slice(*buf.get_bounds(), False)
         self._fmt_busy = True
         try:
             buf.remove_tag_by_name("autolink", *buf.get_bounds())
@@ -2190,7 +2494,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         buf.delete(buf.get_iter_at_offset(i), buf.get_iter_at_offset(i + 1))
                 buf.end_user_action()
                 self._fmt_typing = set()        # après une conversion, la suite est tapée sans style
-                text = buf.get_text(*buf.get_bounds(), False)
+                text = buf.get_slice(*buf.get_bounds(), False)
                 hidden, styles, links, labeled = richtext.analyse(text)
             for i, url in enumerate(links):
                 it = buf.get_iter_at_offset(i)
@@ -2201,15 +2505,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def _input_text(self):
-        """Texte à envoyer : le contenu de la zone de saisie, mise en forme retranscrite en marques."""
-        buf = self.input.get_buffer()
-        it = buf.get_start_iter()
-        chars = []
-        while not it.is_end():
-            styles, url = self._tags_at(it)
-            chars.append((it.get_char(), frozenset(styles), url))
-            it.forward_char()
-        return richtext.serialize(chars)
+        """Texte à envoyer : le contenu de la zone de saisie, mise en forme retranscrite en marques
+        (sans les pièces jointes)."""
+        return "".join(p for p in self._input_parts() if isinstance(p, str))
 
     def _set_input_text(self, text):
         """Remplit la zone de saisie avec un texte à marques, affiché mis en forme."""
@@ -2339,7 +2637,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._fmt_typing = styles
             self._sync_format_buttons()
             return
-        text = buf.get_text(*buf.get_bounds(), False)
+        text = buf.get_slice(*buf.get_bounds(), False)
         a, b = sel[0].get_offset(), sel[1].get_offset()
         # Mots entiers : une marque collée à une lettre ne serait pas reconnue à l'arrivée.
         while 0 < a < len(text) and text[a - 1].isalnum() and text[a].isalnum():
@@ -2479,7 +2777,7 @@ class MainWindow(Gtk.ApplicationWindow):
         end = location.get_offset() - len(text)
         line = buf.get_iter_at_offset(end)
         line.set_line_offset(0)
-        before = buf.get_text(line, buf.get_iter_at_offset(end), False)
+        before = buf.get_slice(line, buf.get_iter_at_offset(end), False)
         found = emojis.smiley_before(before)
         if found:
             start = line.get_offset() + found[0]
@@ -2490,7 +2788,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _convert_smiley(self, start, token, emoji, follow):
         buf = self.input.get_buffer()
         stop = start + len(token) + len(follow)
-        current = buf.get_text(buf.get_iter_at_offset(start), buf.get_iter_at_offset(stop), False)
+        current = buf.get_slice(buf.get_iter_at_offset(start), buf.get_iter_at_offset(stop), False)
         cursor = buf.get_iter_at_mark(buf.get_insert()).get_offset()
         if current == token + follow and cursor == stop:
             self.auto_replace(start, len(token), emoji, follow)
@@ -2501,7 +2799,7 @@ class MainWindow(Gtk.ApplicationWindow):
         rétablit le texte tapé. ``follow`` : ce qui suit et reste en place (l'espace tapée)."""
         buf = self.input.get_buffer()
         begin, end = buf.get_iter_at_offset(start), buf.get_iter_at_offset(start + length)
-        original = buf.get_text(begin, end, False)
+        original = buf.get_slice(begin, end, False)
         self._auto_busy = True
         try:
             buf.delete(begin, end)
@@ -2520,7 +2818,7 @@ class MainWindow(Gtk.ApplicationWindow):
         stop = start + len(replaced)
         if buf.get_has_selection() or buf.get_iter_at_mark(buf.get_insert()).get_offset() != stop:
             return False
-        if buf.get_text(buf.get_iter_at_offset(start), buf.get_iter_at_offset(stop), False) != replaced:
+        if buf.get_slice(buf.get_iter_at_offset(start), buf.get_iter_at_offset(stop), False) != replaced:
             return False
         self._auto_busy = True
         try:
@@ -2548,13 +2846,36 @@ class MainWindow(Gtk.ApplicationWindow):
         """Un message est en cours de saisie ou de modification."""
         buf = self.input.get_buffer()
         return self._editing is not None or bool(
-            buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip())
+            buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()) or bool(
+            self._attachment_tokens())
 
     def _send(self):
         if not self.current:
             return
         buf = self.input.get_buffer()
-        text = self._input_text()
+        parts = self._input_parts()
+        wizz = None if self._editing else self._flag
+        first = next((p for p in parts if isinstance(p, str) and p.strip()), "")
+        head = first.lstrip().split(maxsplit=1)
+        if not self._editing and head and head[0].lower() in WIZZ_COMMANDS and len(head) + len(parts) > 2:
+            # « /wizz Bonjour » : message en interaction, sans la commande
+            wizz = WIZZ_COMMANDS[head[0].lower()]
+            i = parts.index(first)
+            parts[i] = first.lstrip()[len(head[0]):].lstrip()
+        has_files = any(isinstance(p, dict) for p in parts)
+        if wizz and (has_files or "".join(p for p in parts if isinstance(p, str)).strip()):
+            wait = self.core.wizz_wait()
+            if wait:
+                self._note(f"Patientez {wait} s avant d'envoyer un nouveau message en {wizz}.")
+                return
+        if has_files and not self._editing:
+            self._send_parts(parts, wizz=wizz)
+            buf.set_text("")
+            self._forget_attachments()
+            self._cancel_reply()
+            self._after_flagged(wizz)
+            return
+        text = "".join(p for p in parts if isinstance(p, str))
         if self.app.smileys_enabled():
             text = text.rstrip()
             found = emojis.smiley_before(text)
@@ -2567,26 +2888,68 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._cancel_edit()
             return
         command = text.strip().lower()
-        if command in WIZZ_COMMANDS:
-            self._send_wizz(WIZZ_COMMANDS[command])
-            buf.set_text("")
+        if command in WIZZ_COMMANDS or (wizz and not command):
+            # commande seule, ou message marqué mais vide : simple wizz / poke
+            if self._send_wizz(WIZZ_COMMANDS.get(command, wizz)):
+                buf.set_text("")
+                self._cancel_flag()
             return
         if text.strip():
             self._stick_bottom = True
-            self.core.send_text(self.current, text, reply_to=self._replying)
+            self.core.send_text(self.current, text, reply_to=self._replying, wizz=wizz)
             buf.set_text("")
             self._cancel_reply()
+            self._after_flagged(wizz)
+
+    def _note(self, text):
+        """Petite note passagère en bas de la conversation."""
+        note = _label(text, "system", xalign=0.5)
+        self._add_row(note, Gtk.Align.CENTER)
+        row = note.get_parent()
+        GLib.timeout_add(4000, lambda: row.get_parent() and row.destroy() and False)
 
     def _send_wizz(self, kind):
+        """Envoie un wizz / poke ; renvoie False s'il faut encore patienter."""
         wait = self.core.send_wizz(self.current, kind)
         if wait:
-            note = _label(f"Patientez {wait} s avant d'envoyer un nouveau {kind}.", "system", xalign=0.5)
-            self._add_row(note, Gtk.Align.CENTER)
-            row = note.get_parent()
-            GLib.timeout_add(4000, lambda: row.get_parent() and row.destroy() and False)
-            return
+            self._note(f"Patientez {wait} s avant d'envoyer un nouveau {kind}.")
+            return False
         self._stick_bottom = True
         shake_widget(self.msg_scroll)
+        return True
+
+    # -- message en interaction ------------------------------------------------------
+    # Marqué depuis le menu « Interactions » (ou tapé « /wizz texte »), le message s'ouvre chez le
+    # destinataire dans la fenêtre animée du wizz ou du poke, au lieu d'une simple notification.
+    def _flag_interaction(self, kind):
+        if not self.current:
+            return
+        self._cancel_edit()
+        self._flag = kind if kind in WIZZ_TAGS else "wizz"
+        other = "poke" if self._flag == "wizz" else "wizz"
+        kind_, ident = self.current.split(":", 1)
+        target = (self.core.store.get_group(ident) if kind_ == "g"
+                  else self.core.store.get_contact(int(ident)))
+        who = f"des membres de {target.name}" if kind_ == "g" and target else (target.name if target else "…")
+        self.flag_title.set_text(f"{WIZZ_TAGS[self._flag]} — message en interaction")
+        self.flag_sub.set_text(f"Il s'ouvrira dans la fenêtre {self._flag} sur l'écran {'de ' * (kind_ != 'g')}{who}")
+        self.flag_switch.set_label(f"Plutôt en {other}")
+        self.flag_switch.set_tooltip_text(f"Envoyer ce message en {other}")
+        self.flag_bar.set_no_show_all(False)
+        self.flag_bar.show_all()
+        self.input.grab_focus()
+
+    def _cancel_flag(self):
+        if self._flag is None:
+            return
+        self._flag = None
+        self.flag_bar.hide()
+        self.flag_bar.set_no_show_all(True)
+
+    def _after_flagged(self, wizz):
+        if wizz:
+            self._cancel_flag()
+            shake_widget(self.msg_scroll)
 
     # -- modification des messages --------------------------------------------
     # -- réponse à un message ----------------------------------------------------
@@ -2660,15 +3023,18 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _start_edit(self, msg_id):
         m = self.core.store.get_message(msg_id)
-        if not m or not m.outgoing or m.kind != "text" or m.conv != self.current or m.deleted is not None:
+        if (not m or not m.outgoing or m.kind != "text" or m.conv != self.current or m.deleted is not None
+                or m.parts):
             return
         self._cancel_reply()
+        self._cancel_flag()
         self._editing = msg_id
         self.edit_orig.set_text(" ".join(richtext.plain(m.text).split()))
         self.edit_bar.set_no_show_all(False)
         self.edit_bar.show_all()
         buf = self.input.get_buffer()
         self._set_input_text(m.text)
+        self._forget_attachments()
         buf.place_cursor(buf.get_end_iter())
         self.input.grab_focus()
 
@@ -2682,7 +3048,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _last_editable(self):
         for m in reversed(self.core.store.messages(self.current, limit=50)):
-            if m.outgoing and m.kind == "text" and m.deleted is None:
+            if m.outgoing and m.kind == "text" and m.deleted is None and not m.parts:
                 return m.id
         return None
 
@@ -2737,13 +3103,18 @@ class MainWindow(Gtk.ApplicationWindow):
         self.infobar.hide()
 
     # -- événements du cœur --------------------------------------------------
-    def on_message(self, m, incoming):
+    def on_message(self, m, incoming, popup=False):
+        if m.parent:        # pièce jointe d'un message composé : sa bulle se complète
+            if self.current == m.conv:
+                self._rerender(m.parent)
+            self.app.wizz_part_arrived(m.parent)
+            return
         visible = self.current == m.conv and self.is_active() and self.get_visible()
         if self.current == m.conv:
             self._append_message(m)
         if visible:
             self.core.mark_read(m.conv)
-        if incoming and not visible and not self.core.muted_until(m.conv):
+        if incoming and not visible and not popup and not self.core.muted_until(m.conv):
             sender = self._sender_name(m.sender_id)
             title = sender
             if m.conv.startswith("g:"):
@@ -3713,7 +4084,7 @@ class MentionPopover(Gtk.Popover):
         cur = buf.get_iter_at_mark(buf.get_insert())
         line = cur.copy()
         line.set_line_offset(0)
-        before = buf.get_text(line, cur, False)
+        before = buf.get_slice(line, cur, False)
         at = before.rfind("@")
         if at < 0 or (at > 0 and not before[at - 1].isspace()):
             return None
@@ -3827,7 +4198,7 @@ class EmojiCompletion(Gtk.Popover):
         cur = buf.get_iter_at_mark(buf.get_insert())
         line = cur.copy()
         line.set_line_offset(0)
-        return line.get_offset(), buf.get_text(line, cur, False)
+        return line.get_offset(), buf.get_slice(line, cur, False)
 
     def _query(self):
         line_start, before = self._before()
@@ -4541,6 +4912,7 @@ class QChatApp(Gtk.Application):
         self.core = None
         self.win = None
         self.notifier = None
+        self._wizz_popups = {}      # msg_id -> fenêtre wizz/poke d'un message dont une pièce jointe est en route
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -4644,6 +5016,8 @@ class QChatApp(Gtk.Application):
     def do_shutdown(self):
         if getattr(self, "badge", None):
             self.badge.close()
+        if self.win:
+            self.win.discard_attachments()
         if self.core:
             self.core.stop()
         Gtk.Application.do_shutdown(self)
@@ -4771,8 +5145,17 @@ class QChatApp(Gtk.Application):
         if conv:
             win.open_conv(conv)
 
-    def _show_wizz(self, contact_id, conv, kind):
+    def _show_wizz(self, contact_id, conv, kind, msg_id=None):
         c = self.core.store.get_contact(contact_id)
+        m = self.core.store.get_message(msg_id) if msg_id else None
+        if m and m.deleted is not None:
+            m = None
+        text = media = None
+        if m and m.parts:       # message composé : ses textes (pas le « 📎 … » de repli) et ses pièces jointes
+            text = "\n".join(richtext.plain(v) for k, v in self.core.parts_of(m) if k == "text")
+            media = self._wizz_media(m)
+        elif m:
+            text = richtext.plain(m.text)
         if not c or self.core.muted_until(conv):
             return      # conversation en sourdine : le wizz reste noté dans la conversation
         name = c.name
@@ -4780,19 +5163,47 @@ class QChatApp(Gtk.Application):
             g = self.core.store.get_group(conv[2:])
             name = f"{c.name} ({g.name})" if g else c.name
         popup = WizzPopup(name, kind, avatar=self.core.avatar_path(c.conv), initials=_initials(c.name),
-                          on_reply=lambda: self._on_notification_clicked(conv))
+                          on_reply=lambda: self._on_notification_clicked(conv), message=text, media=media)
         popup.set_application(self)
+        if media:       # une pièce jointe encore en route complètera la fenêtre à son arrivée
+            self._wizz_popups[msg_id] = popup
+            popup.connect("destroy", lambda *_a: self._wizz_popups.pop(msg_id, None))
         popup.popup()
         play_buzz(os.path.join(GLib.get_user_cache_dir(), "qchat"))
         if self.win:
             self.win.set_urgency_hint(True)
+
+    def _wizz_media(self, m):
+        """Pièces jointes d'un message composé, telles que les affiche la fenêtre wizz / poke."""
+        media = []
+        for kind, child in self.core.parts_of(m):
+            if kind != "file":
+                continue
+            att = self.core.store.get_attachment(child.id) if child and child.deleted is None else None
+            if att is None:
+                if child is None:
+                    media.append({"kind": "pending"})
+                continue
+            exists = os.path.isfile(att.path)
+            image = att.is_image or (att.mime == "application/octet-stream"
+                                     and (sniff_mime(att.path) or "").startswith("image/"))
+            media.append({"kind": "image" if image and exists else "file", "path": att.path,
+                          "name": att.name, "size": att.size, "mime": att.mime})
+        return media
+
+    def wizz_part_arrived(self, parent_id):
+        """Une pièce jointe d'un message en interaction vient d'arriver : sa fenêtre se complète."""
+        popup = self._wizz_popups.get(parent_id)
+        m = self.core.store.get_message(parent_id)
+        if popup is not None and m is not None and m.deleted is None:
+            popup.set_media(self._wizz_media(m))
 
     def _on_event(self, name, data):
         if self.win is None:
             self._ensure_window().hide()
         win = self.win
         if name == "message":
-            win.on_message(data["message"], data.get("incoming", False))
+            win.on_message(data["message"], data.get("incoming", False), data.get("popup", False))
         elif name == "status":
             win.on_status(data["msg_id"], data["status"])
         elif name == "reaction":
