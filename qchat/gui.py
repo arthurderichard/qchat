@@ -24,6 +24,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo  # n
 from . import __version__, changelog, emojis, gifdecode, gifencode, gifs, netutil, richtext, session, updater  # noqa: E402
 from .core import (DEFAULT_PORT, MAX_AVATAR, MAX_CEMOJI, MAX_FILE, MAX_PARTS, Core, cemoji_name,  # noqa: E402
                    is_custom, mention_pattern, sniff_mime, valid_emoji)
+from .inline import MARK, attach_to_label  # noqa: E402
 from .reactfx import EmojiSprite, FxLayer  # noqa: E402
 from .crypto import fingerprint  # noqa: E402
 from .desktop import repair_user_icon_cache  # noqa: E402
@@ -1139,15 +1140,37 @@ class MainWindow(Gtk.ApplicationWindow):
         """Message composé : textes et pièces jointes (images, GIF, fichiers) dans l'ordre choisi par
         l'auteur. Une pièce jointe pas encore arrivée est signalée, la bulle se complète à son arrivée."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        run, paths = [], []       # texte et emojis personnalisés qui se suivent : une seule ligne de texte
+
+        def flush():
+            if run:
+                part = dataclasses.replace(m, text="".join(run).strip(), parts=None)
+                label = self._text_widget(part, bubble)
+                if paths:
+                    attach_to_label(label, list(paths))
+                box.pack_start(label, False, False, 0)
+                run.clear()
+                paths.clear()
+
         for kind, value in self.core.parts_of(m):
             if kind == "text":
-                part = dataclasses.replace(m, text=value, parts=None)
-                box.pack_start(self._text_widget(part, bubble), False, False, 0)
-                bubble.get_style_context().remove_class("jumbo-bubble")
-            elif value is None:
+                run.append(value.replace(MARK, ""))
+                continue
+            if kind == "emoji":
+                att = self.core.store.get_attachment(value.id) if value and value.deleted is None else None
+                if att is not None or value is None:
+                    run.append(MARK)
+                    paths.append(att.path if att else None)
+                continue
+            flush()
+            if value is None:
                 box.pack_start(_label("📎  Pièce jointe en cours de réception…", "meta"), False, False, 0)
             elif value.deleted is None:
                 box.pack_start(self._attachment_widget(value), False, False, 0)
+        flush()
+        multi = len(box.get_children()) > 1
+        if multi:       # avec des images ou des fichiers, la bulle garde son fond
+            bubble.get_style_context().remove_class("jumbo-bubble")
         return box
 
     def _with_avatar(self, m, widget, first):
@@ -1189,7 +1212,12 @@ class MainWindow(Gtk.ApplicationWindow):
         for c in ("jumbo", "jumbo-xl"):
             ctx.remove_class(c)
         bctx.remove_class("jumbo-bubble")
-        count = emojis.emoji_only(m.text)
+        # emojis personnalisés au fil du texte (U+FFFC) : comptés comme des emoji
+        marks = m.text.count(MARK)
+        rest = m.text.replace(MARK, " ")
+        count = emojis.emoji_only(rest) if rest.strip() else 0
+        if marks and (count or not rest.strip()):
+            count += marks
         if count:
             ctx.add_class("jumbo-xl" if count <= 3 else "jumbo")
             bctx.add_class("jumbo-bubble")
@@ -1603,11 +1631,39 @@ class MainWindow(Gtk.ApplicationWindow):
         pop.popup()
         return True
 
-    def _send_sticker(self, token):
+    def _send_sticker(self, token, wizz=None):
         if self.current:
             self._stick_bottom = True
-            self.core.send_sticker(self.current, token, reply_to=self._replying)
+            self.core.send_sticker(self.current, token, reply_to=self._replying, wizz=wizz)
             self._cancel_reply()
+
+    def _insert_custom_emoji(self, token):
+        """Emoji personnalisé choisi dans le menu : placé dans le message en cours, au curseur, comme
+        une petite image. Envoyé seul, il part en grand comme avant ; avec du texte ou d'autres pièces
+        jointes, il les accompagne (en wizz / poke aussi)."""
+        known = self.core.custom_emoji(token)
+        if not known or not self.current:
+            return
+        if self._editing:
+            self._error("Modification en cours",
+                        "Terminez ou annulez la modification du message avant d'ajouter un emoji personnalisé.")
+            return
+        name, path, _mine = known
+        try:
+            pixbuf = load_pixbuf(path, 40, 40)
+        except GLib.Error:
+            return
+        key = uuid_hex()
+        pixbuf.set_option(self.ATT_KEY, key)
+        ext = os.path.splitext(path)[1] or ".png"
+        self._attachments[key] = {"path": path, "name": f"{name}{ext}", "cleanup": False, "cemoji": token}
+        buf = self.input.get_buffer()
+        buf.begin_user_action()
+        if buf.get_has_selection():
+            buf.delete_selection(True, True)
+        buf.insert_pixbuf(buf.get_iter_at_mark(buf.get_insert()), pixbuf)
+        buf.end_user_action()
+        self.input.grab_focus()
 
     def on_custom_emojis(self):
         for picker in self._emoji_pickers:
@@ -2868,6 +2924,15 @@ class MainWindow(Gtk.ApplicationWindow):
             if wait:
                 self._note(f"Patientez {wait} s avant d'envoyer un nouveau message en {wizz}.")
                 return
+        files = [p for p in parts if isinstance(p, dict)]
+        lone = (len(files) == 1 and files[0].get("cemoji")
+                and not "".join(p for p in parts if isinstance(p, str)).strip())
+        if lone and not self._editing:      # emoji personnalisé seul : envoyé en grand, comme avant
+            self._send_sticker(files[0]["cemoji"], wizz=wizz)
+            buf.set_text("")
+            self._forget_attachments()
+            self._after_flagged(wizz)
+            return
         if has_files and not self._editing:
             self._send_parts(parts, wizz=wizz)
             buf.set_text("")
@@ -3801,7 +3866,7 @@ class EmojiPopover(Gtk.Popover):
         if self.on_pick:
             self.on_pick(token)
         else:
-            self.win._send_sticker(token)      # depuis la zone de saisie : envoyé seul, en grand
+            self.win._insert_custom_emoji(token)    # dans le message en cours (seul : envoyé en grand)
 
     def _custom_menu(self, widget, child):
         pop = Gtk.Popover(relative_to=widget)
@@ -5151,9 +5216,23 @@ class QChatApp(Gtk.Application):
         if m and m.deleted is not None:
             m = None
         text = media = None
+        inline = []         # emojis personnalisés au fil du texte
         if m and m.parts:       # message composé : ses textes (pas le « 📎 … » de repli) et ses pièces jointes
-            text = "\n".join(richtext.plain(v) for k, v in self.core.parts_of(m) if k == "text")
+            pieces = []
+            for k, v in self.core.parts_of(m):
+                if k == "text":
+                    pieces.append(richtext.plain(v).replace(MARK, ""))
+                elif k == "emoji":
+                    att = self.core.store.get_attachment(v.id) if v and v.deleted is None else None
+                    pieces.append(MARK)
+                    inline.append(att.path if att else None)
+                else:
+                    pieces.append("\n")
+            text = "".join(pieces)
             media = self._wizz_media(m)
+        elif m and m.sticker and self.core.custom_emoji(m.sticker):     # emoji personnalisé seul : en image
+            name, path, _mine = self.core.custom_emoji(m.sticker)
+            media = [{"kind": "image", "path": path, "name": name, "size": None, "mime": "image/png"}]
         elif m:
             text = richtext.plain(m.text)
         if not c or self.core.muted_until(conv):
@@ -5163,7 +5242,8 @@ class QChatApp(Gtk.Application):
             g = self.core.store.get_group(conv[2:])
             name = f"{c.name} ({g.name})" if g else c.name
         popup = WizzPopup(name, kind, avatar=self.core.avatar_path(c.conv), initials=_initials(c.name),
-                          on_reply=lambda: self._on_notification_clicked(conv), message=text, media=media)
+                          on_reply=lambda: self._on_notification_clicked(conv), message=text, media=media,
+                          emojis=inline)
         popup.set_application(self)
         if media:       # une pièce jointe encore en route complètera la fenêtre à son arrivée
             self._wizz_popups[msg_id] = popup
@@ -5177,7 +5257,7 @@ class QChatApp(Gtk.Application):
         """Pièces jointes d'un message composé, telles que les affiche la fenêtre wizz / poke."""
         media = []
         for kind, child in self.core.parts_of(m):
-            if kind != "file":
+            if kind != "file":      # les emojis personnalisés sont dans le texte
                 continue
             att = self.core.store.get_attachment(child.id) if child and child.deleted is None else None
             if att is None:

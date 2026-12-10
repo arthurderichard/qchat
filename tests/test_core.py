@@ -462,6 +462,16 @@ class CoreTest(unittest.TestCase):
         self.assertFalse(self.a.core.edit_text(msg.id, "autre"))
         single = self.a.core.send_message(f"c:{cid}", [{"path": self._file("c.png", png)}])
         self.assertEqual((single.kind, single.parts), ("file", None))
+        # emoji personnalisé glissé dans le texte : reconnu comme tel chez le destinataire
+        mixed = self.a.core.send_message(f"c:{cid}", ["  Bravo ", {"path": self._file("ok.png", png), "cemoji": "c:x"},
+                                                      " top\n"])
+        self.assertEqual(mixed.text, "Bravo :ok: top")                  # aperçus et anciennes versions
+        self.assertEqual(mixed.parts[0::2], ["Bravo ", " top"])         # espaces gardés autour de l'emoji
+        self.assertTrue(wait_for(lambda: self.b.core.store.get_message(mixed.id) is not None
+                                 and None not in [v for _k, v in self.b.core.parts_of(
+                                     self.b.core.store.get_message(mixed.id))]))
+        self.assertEqual([k for k, _v in self.b.core.parts_of(self.b.core.store.get_message(mixed.id))],
+                         ["text", "emoji", "text"])
 
     def test_composite_parts_checked(self):
         """Une pièce jointe désignée par le message doit venir de son auteur et lui être rattachée."""
@@ -469,6 +479,8 @@ class CoreTest(unittest.TestCase):
         other = self.a.core.send_file(f"c:{cid}", self._file("x.txt", b"x"))
         self.assertIsNone(core._clean_parts(["texte seul"]))
         self.assertEqual(core._clean_parts(["a", {"f": "../x"}, {"f": "abc"}, 3]), ["a", {"f": "abc"}])
+        self.assertEqual(core._clean_parts([{"f": "abc", "e": 1}, {"f": "def", "e": "x"}]),
+                         [{"f": "abc", "e": 1}, {"f": "def"}])
         fake = self.a.core.store.add_message("m1", f"c:{cid}", None, "t", time.time(), "delivered",
                                              parts=["t", {"f": other.id}])
         self.assertEqual(self.a.core.parts_of(fake), [("text", "t"), ("file", None)])

@@ -6,6 +6,17 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.15.1 — 2026-12-10
+
+- **Emojis personnalisés dans le message** : un clic sur un de vos emojis personnalisés ne l'envoie
+  plus aussitôt. Il prend place dans la zone de saisie, au curseur, pour l'accompagner d'un texte,
+  d'images ou de fichiers, et l'envoyer en wizz ou en poke. Envoyé seul, il part en grand comme avant.
+- **À la taille du texte** : glissé dans une phrase, un emoji personnalisé s'affiche au fil du texte,
+  à la taille des lettres, comme un emoji ordinaire. Seul (ou avec d'autres emojis, sans texte), il
+  s'affiche en grand.
+- **Animés partout** : un emoji personnalisé animé (GIF) s'anime dans la conversation comme dans la
+  fenêtre wizz ou poke du destinataire, qu'il soit seul ou au milieu du message.
+
 ## 1.15.0 — 2026-12-10
 
 - **Pièces jointes dans le message, comme dans Teams** : une image, un GIF ou un fichier ajouté (bouton

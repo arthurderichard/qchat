@@ -25,6 +25,8 @@ gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
+from .emojis import emoji_only  # noqa: E402
+from .inline import MARK, SCALE as EMOJI_SCALE, InlineEmojis  # noqa: E402
 from .viewer import fit, human_size, load_animation, load_pixbuf  # noqa: E402
 
 log = logging.getLogger("qchat")
@@ -157,14 +159,18 @@ class WizzPopup(Gtk.Window):
     CARD_H = 64     # … réduite à une carte quand il n'y a que des fichiers
 
     def __init__(self, name, kind="wizz", avatar=None, on_reply=None, initials="?", message=None,
-                 media=None):
+                 media=None, emojis=()):
         super().__init__(type=Gtk.WindowType.TOPLEVEL, title=f"{kind.capitalize()} de {name}")
         self.kind = kind if kind in THEMES else "wizz"
         self.theme = THEMES[self.kind]
         self.name = name
         self.initials = initials
         self.on_reply = on_reply
+        # emojis personnalisés au fil du message : un U+FFFC chacun, images dans ``emojis``
         self.message = " ".join(message.split()) if message and message.strip() else None
+        self.inline = InlineEmojis(emojis) if self.message and MARK in self.message else None
+        rest = (self.message or "").replace(MARK, " ")
+        self.emoji_only = bool(self.message) and (not rest.strip() or bool(emoji_only(rest)))
         self.media = []
         self._media_key = None      # pièce jointe affichée en grand (chemin) et son rendu
         self._still = None          # image fixe (surface cairo), ou première image d'un GIF
@@ -651,8 +657,13 @@ class WizzPopup(Gtk.Window):
         cr.set_line_width(2)
         cr.stroke()
         layout = PangoCairo.create_layout(cr)
-        layout.set_font_description(Pango.FontDescription.from_string("Sans 15px"))
+        size = 34 if self.emoji_only else 15         # emojis seuls : en grand
+        desc = Pango.FontDescription.from_string(f"Sans {size}px")
+        layout.set_font_description(desc)
         layout.set_text(self.message, -1)
+        if self.inline:
+            metrics = layout.get_context().get_metrics(desc, None)
+            layout.set_attributes(self.inline.attributes(self.message, size * EMOJI_SCALE, metrics))
         layout.set_width(int((box_w - 28) * Pango.SCALE))
         layout.set_wrap(Pango.WrapMode.WORD_CHAR)
         layout.set_height(-3)       # 3 lignes au plus
@@ -662,6 +673,9 @@ class WizzPopup(Gtk.Window):
         cr.move_to(x + 14, top + (box_h - th) / 2)
         cr.set_source_rgba(0.08, 0.1, 0.25, appear)
         PangoCairo.show_layout(cr, layout)
+        if self.inline:     # emojis personnalisés, animés au rythme de la fenêtre
+            self.inline.advance()
+            self.inline.draw(cr, layout, self.message, x + 14, top + (box_h - th) / 2, appear)
         cr.restore()
 
     @staticmethod

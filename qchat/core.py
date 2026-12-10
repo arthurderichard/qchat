@@ -239,7 +239,7 @@ def _clean_parts(parts):
                 out.append(p[:budget])
                 budget -= len(out[-1])
         elif isinstance(p, dict) and isinstance(p.get("f"), str) and _MSG_ID.fullmatch(p["f"]):
-            out.append({"f": p["f"]})
+            out.append({"f": p["f"], "e": 1} if p.get("e") == 1 else {"f": p["f"]})
     return out if any(isinstance(p, dict) for p in out) else None
 
 
@@ -957,10 +957,14 @@ class Core:
         Chaque pièce jointe voyage comme un fichier ordinaire marqué de son « parent » (les anciennes
         versions l'affichent seule), puis le message lui-même, qui donne l'ordre des éléments.
         Lève ValueError si un fichier est illisible ou trop gros : rien n'est alors envoyé."""
+        raw = [p for p in parts if not isinstance(p, str) or p]
+        emoji_at = lambda i: 0 <= i < len(raw) and isinstance(raw[i], dict) and raw[i].get("cemoji")  # noqa: E731
         items = []
-        for p in parts:
+        for i, p in enumerate(raw):
             if isinstance(p, str):
-                p = p.strip()
+                # Les espaces qui touchent un emoji personnalisé restent : il est au fil du texte.
+                p = p if emoji_at(i - 1) else p.lstrip()
+                p = p if emoji_at(i + 1) else p.rstrip()
                 if not p:
                     continue
                 if items and isinstance(items[-1], str):
@@ -968,12 +972,12 @@ class Core:
                     continue
             items.append(p)
         files = [p for p in items if not isinstance(p, str)]
-        texts = [p for p in items if isinstance(p, str)]
+        texts = [p for p in items if isinstance(p, str) and p.strip()]
         if not files:
             return self.send_text(conv, "\n".join(texts), reply_to=reply_to, wizz=wizz)
         if len(files) > MAX_PARTS:
             raise ValueError(f"Un message peut contenir au plus {MAX_PARTS} pièces jointes.")
-        if len(files) == 1 and not texts and not reply_to and not wizz:
+        if len(files) == 1 and not texts and not reply_to and not wizz and not files[0].get("cemoji"):
             return self.send_file(conv, files[0]["path"], files[0].get("name"))
         copies, layout = [], []
         try:
@@ -982,12 +986,22 @@ class Core:
                     layout.append(p[:MAX_TEXT])
                 else:
                     copies.append(self._copy_file(p["path"], p.get("name")))
-                    layout.append({"f": copies[-1][0]})
+                    layout.append({"f": copies[-1][0], "e": 1} if p.get("cemoji") else {"f": copies[-1][0]})
         except (ValueError, OSError):
             for c in copies:
                 self._remove_attachment_file(c[4])
             raise
-        text = "\n".join(texts)[:MAX_TEXT] or "📎 " + ", ".join(c[1] for c in copies)
+        # Texte du message (aperçus, notifications, anciennes versions) : emojis en « :nom: », une
+        # ligne par morceau séparé par une pièce jointe.
+        pieces, k = [], 0
+        for p in items:
+            if isinstance(p, str):
+                pieces.append(p)
+            else:
+                pieces.append(f":{os.path.splitext(copies[k][1])[0]}:" if p.get("cemoji") else "\n")
+                k += 1
+        text = "\n".join(" ".join(ln.split()) for ln in "".join(pieces).splitlines() if ln.strip())
+        text = text[:MAX_TEXT] or "📎 " + ", ".join(c[1] for c in copies)
         msg_id = uuid.uuid4().hex
         ts = time.time()
         for c in copies:     # avant le message : chez le destinataire, il trouve ses pièces jointes
@@ -995,9 +1009,10 @@ class Core:
         return self.send_text(conv, text, reply_to=reply_to, _id=msg_id, _ts=ts, _parts=layout, wizz=wizz)
 
     def parts_of(self, m):
-        """Contenu d'un message composé, dans l'ordre : [("text", texte) | ("file", message de la pièce
-        jointe ou None si elle n'est pas encore arrivée)]. Seules les pièces jointes envoyées par
-        l'auteur du message, pour lui et dans sa conversation, sont reprises."""
+        """Contenu d'un message composé, dans l'ordre : [("text", texte) | ("file" ou "emoji", message
+        de la pièce jointe ou None si elle n'est pas encore arrivée)]. « emoji » : un emoji personnalisé
+        glissé dans le message, affiché petit. Seules les pièces jointes envoyées par l'auteur du
+        message, pour lui et dans sa conversation, sont reprises."""
         out = []
         for p in m.parts or ():
             if isinstance(p, str):
@@ -1006,7 +1021,7 @@ class Core:
                 child = self.store.get_message(p.get("f"))
                 ok = (child and child.parent == m.id and child.conv == m.conv
                       and child.sender_id == m.sender_id and child.kind == "file")
-                out.append(("file", child if ok else None))
+                out.append(("emoji" if p.get("e") == 1 else "file", child if ok else None))
         return out
 
     # -- emojis personnalisés ---------------------------------------------------
@@ -1109,12 +1124,12 @@ class Core:
             return None
         return self._store_cemoji(raw, name, False)
 
-    def send_sticker(self, conv, token, reply_to=None):
+    def send_sticker(self, conv, token, reply_to=None, wizz=None):
         """Envoie un emoji personnalisé seul, affiché en grand (« :nom: » pour les anciennes versions)."""
         card = self._cemoji_card(token)
         if card is None:
             return None
-        return self.send_text(conv, f":{card['name']}:", reply_to=reply_to, _sticker=(token, card))
+        return self.send_text(conv, f":{card['name']}:", reply_to=reply_to, _sticker=(token, card), wizz=wizz)
 
     def react(self, msg_id, emoji):
         """Ajoute ma réaction ``emoji`` à un message, ou la retire si elle y est déjà."""

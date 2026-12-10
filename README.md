@@ -252,8 +252,11 @@ le premier résultat.
 en créer un à partir d'une image (réduite à 128 px), puis donnez-lui un nom. Un GIF animé reste animé
 (depuis la 1.13.1) : au-delà de 48 Ko, QChat le réduit en taille puis en nombre d'images. Envoyé seul,
 il s'anime en continu ; en réaction ou dans le sélecteur, il reste fixe et ne s'anime qu'au survol du
-message, de la réaction ou de la case. Depuis la zone de saisie, un clic l'envoie seul, en grand ; depuis le 😊 d'un
-message, il sert de réaction. L'image voyage avec la réaction ou le message (vérifiée par son
+message, de la réaction ou de la case. Depuis la zone de saisie, un clic le place dans le message en
+cours, au curseur (depuis la 1.15.1) : envoyé seul, il part en grand comme avant ; avec du texte ou
+d'autres pièces jointes, il s'affiche au fil du texte, à la taille des lettres (en wizz ou en poke
+aussi, animé dans la fenêtre du destinataire) ; seul ou avec d'autres emojis sans texte, en grand. Depuis
+le 😊 d'un message, il sert de réaction. L'image voyage avec la réaction ou le message (vérifiée par son
 empreinte SHA-256), les versions antérieures affichent `:nom:`. Clic droit : *Renommer…* ou *Retirer*.
 Un emoji reçu s'ajoute aux vôtres avec le bouton *Ajouter à mes emojis* de l'aperçu qui s'affiche au
 survol de sa réaction, par clic droit sur la réaction, ou **…** › *Ajouter à mes emojis* sur un sticker.
