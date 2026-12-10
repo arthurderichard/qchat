@@ -413,6 +413,29 @@ Description: messagerie chiffrée de bout en bout pour réseau local
  notifications de bureau.
 
 Package: qchat
+Version: 1.15.1
+Architecture: all
+Maintainer: Arthur Derichard <aderichard@qerys.com>
+Installed-Size: 780
+Depends: python3 (>= 3.8), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, python3-nacl
+Recommends: librsvg2-common, poppler-utils, gir1.2-gtksource-4, fonts-comic-neue
+Suggests: libnotify-bin
+Filename: pool/qchat_1.15.1_all.deb
+Size: 134912
+MD5sum: c54c0bfd70e3cafac032e834a8a4a800
+SHA1: d6b24bde6dc9639c2c9b1d55c7ad626a5e5a03be
+SHA256: 66ab6975778b3023f26db0e7dbfd74d676079a07d9850f63e8af3d64de326d35
+Section: net
+Priority: optional
+Homepage: https://github.com/arthurderichard/qchat
+Description: messagerie chiffrée de bout en bout pour réseau local
+ QChat est une messagerie instantanée pair-à-pair, sans serveur, pour discuter
+ avec ses collègues sur le réseau interne. Les échanges sont chiffrés de bout
+ en bout, les personnes sont identifiées par leurs adresses IP (plusieurs par
+ personne), et l'application gère les groupes, le partage de fichiers et les
+ notifications de bureau.
+
+Package: qchat
 Version: 1.2.0
 Architecture: all
 Maintainer: Arthur Derichard <aderichard@qerys.com>
