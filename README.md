@@ -24,6 +24,7 @@ Aucun serveur : chaque poste discute directement avec les autres.
   messages de chacun dans les groupes.
 - **GIF** : recherche et envoi de GIF depuis l'onglet *GIF* du bouton 😊, sans rien configurer (KLIPY).
 - **Wizz** : `/wizz` (ou `/poke`), ou le menu *Interactions* de la conversation, fait surgir chez le destinataire une fenêtre animée et sonore. Un message peut aussi être envoyé en wizz ou en poke : il s'affiche dans cette fenêtre.
+- **Jeux** : l'onglet 🎲 d'une conversation ou d'un groupe lance une partie (le **Perudo**, les dés menteurs, pour commencer). Les autres cliquent sur *Rejoindre* ; celui qui lance est l'hôte et arbitre la partie. Tout passe par des **salons invisibles** (rien dans l'historique) : l'hôte tire les dés et transmet à chacun sa seule main, l'enchère et les tours sont partagés, avec une table animée (lancer de dés, Dudo, Calza, éliminations, victoire).
 - **Personnes identifiées par leurs IP**, avec **plusieurs IP par personne** (Wi-Fi, Ethernet…).
 - **File d'attente hors ligne** : un message à quelqu'un d'absent part automatiquement à son retour.
 - **Sourdine** d'une conversation pendant 1 h, 4 h ou 12 h, signalée aux autres participants.

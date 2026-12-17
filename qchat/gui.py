@@ -35,6 +35,7 @@ from .thumbcache import ThumbCache, surface_from_pixbuf  # noqa: E402
 from .viewer import AnimatedImage, Viewer, cover, fit, load_animation, load_pixbuf, viewable_kind  # noqa: E402
 from .viewer import human_size as _human_size  # noqa: E402
 from .wizz import WizzPopup, play_buzz, shake_widget  # noqa: E402
+from .gamewin import GameWindow  # noqa: E402
 
 log = logging.getLogger("qchat")
 
@@ -552,6 +553,23 @@ class MainWindow(Gtk.ApplicationWindow):
         self.interactions_btn.get_style_context().add_class("interactions-btn")
         self.interactions_btn.set_no_show_all(True)
         top.pack_start(self.interactions_btn, False, False, 0)
+        # Onglet « Jeux » (dé), à droite des interactions : lance une session depuis la conversation.
+        games_menu = Gio.Menu()
+        games_menu.append("🎲  Perudo (dés menteurs)", "win.game::perudo")
+        game_action = Gio.SimpleAction.new("game", GLib.VariantType.new("s"))
+        game_action.connect("activate", lambda _a, v: self._launch_game(v.get_string()))
+        self.add_action(game_action)
+        self.games_btn = Gtk.MenuButton(menu_model=games_menu, valign=Gtk.Align.CENTER,
+                                        tooltip_text="Jeux")
+        gbox = Gtk.Box(spacing=4)
+        gbox.pack_start(Gtk.Label(label="🎲"), False, False, 0)
+        gbox.pack_start(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON),
+                        False, False, 0)
+        self.games_btn.add(gbox)
+        gbox.show_all()
+        self.games_btn.get_style_context().add_class("interactions-btn")
+        self.games_btn.set_no_show_all(True)
+        top.pack_start(self.games_btn, False, False, 0)
         mute_action = Gio.SimpleAction.new("mute", GLib.VariantType.new("s"))
         mute_action.connect("activate", lambda _a, v: self._set_mute(int(v.get_string())))
         self.add_action(mute_action)
@@ -945,6 +963,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.chat_avatar.show_all()
             self.chat_title.set_text(g.name)
             self.interactions_btn.hide()
+            self.games_btn.show()
             self.chat_sub.set_text(f"{len(names) + 1} membres · Vous, "
                                    + ", ".join(sorted(names, key=str.lower)))
         else:
@@ -955,6 +974,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.chat_avatar.show_all()
             self.chat_title.set_text(c.name)
             self.interactions_btn.show()
+            self.games_btn.show()
             if not c.vk:
                 state = "jamais joint — les messages partiront dès qu'il sera joignable"
             elif online:
@@ -2983,6 +3003,14 @@ class MainWindow(Gtk.ApplicationWindow):
         shake_widget(self.msg_scroll)
         return True
 
+    # -- jeux ------------------------------------------------------------------------
+    def _launch_game(self, game):
+        """Lance une session de jeu depuis la conversation courante (je deviens hôte)."""
+        if not self.current:
+            return
+        rid = self.core.games.launch(self.current, game)
+        self.app.open_game_window(rid, mode="lobby_host")
+
     # -- message en interaction ------------------------------------------------------
     # Marqué depuis le menu « Interactions » (ou tapé « /wizz texte »), le message s'ouvre chez le
     # destinataire dans la fenêtre animée du wizz ou du poke, au lieu d'une simple notification.
@@ -4978,6 +5006,7 @@ class QChatApp(Gtk.Application):
         self.win = None
         self.notifier = None
         self._wizz_popups = {}      # msg_id -> fenêtre wizz/poke d'un message dont une pièce jointe est en route
+        self.game_windows = {}      # room id -> fenêtre de jeu (Perudo…)
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -5253,6 +5282,39 @@ class QChatApp(Gtk.Application):
         if self.win:
             self.win.set_urgency_hint(True)
 
+    # -- jeux --------------------------------------------------------------------------
+    def open_game_window(self, rid, mode="lobby", **info):
+        win = self.game_windows.get(rid)
+        if win is None:
+            win = GameWindow(self, rid, mode=mode, **info)
+            self.game_windows[rid] = win
+        win.present()
+        return win
+
+    def _on_game_event(self, data):
+        kind = data.get("kind")
+        rid = data.get("room")
+        if not rid:
+            return
+        if kind == "invite":
+            host = data.get("host_name", "Quelqu'un")
+            self.open_game_window(rid, mode="invite", host_name=host)
+            if self.notifier:
+                self.notifier.notify("Invitation à jouer", f"{host} vous invite à une partie de Perudo.")
+            return
+        win = self.game_windows.get(rid)
+        if kind == "lobby":
+            if win is None:
+                win = self.open_game_window(rid, mode="lobby")
+            win.on_lobby(**{k: v for k, v in data.items() if k not in ("kind", "room")})
+        elif kind == "state":
+            if win is None:
+                win = self.open_game_window(rid, mode="lobby")
+            win.on_state(**{k: v for k, v in data.items() if k not in ("kind", "room")})
+        elif kind == "end":
+            if win:
+                win.on_end(reason=data.get("reason", ""))
+
     def _wizz_media(self, m):
         """Pièces jointes d'un message composé, telles que les affiche la fenêtre wizz / poke."""
         media = []
@@ -5300,6 +5362,8 @@ class QChatApp(Gtk.Application):
             win.refresh_sidebar()
         elif name == "wizz":
             self._show_wizz(**data)
+        elif name == "game_event":
+            self._on_game_event(data)
         elif name == "key_changed":
             c = self.core.store.get_contact(data["contact_id"])
             if c:

@@ -28,6 +28,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import netutil
+from .games import GameHub
 from .crypto import (PROTO, Handshake, Identity, ProtocolError, fingerprint, is_valid_vk, open_signed,
                      sign_object)
 from .store import Store
@@ -319,6 +320,7 @@ class Core:
         os.makedirs(self.avatars_dir, mode=0o700, exist_ok=True)
         self.emojis_dir = os.path.join(self.home, "emojis")
         os.makedirs(self.emojis_dir, mode=0o700, exist_ok=True)
+        self.games = GameHub(self)   # salons de jeu (Perudo…) : arbitrage host, messages invisibles
         self._avatar_asked = {}   # contact_id -> (sha demandé, date)
         self._wizz_sent = 0.0     # date de mon dernier wizz/poke, toutes conversations confondues
         self._wizz_seen = {}      # contact_id -> date du dernier wizz affiché
@@ -1712,6 +1714,8 @@ class Core:
             self._on_read(cid, obj)
         elif t == "mute":
             self._on_mute(cid, obj)
+        elif t == "game":
+            self.games.handle(cid, obj)
 
     def _on_msg(self, cid, obj):
         msg_id, text, ts = obj.get("id"), obj.get("text"), obj.get("ts")

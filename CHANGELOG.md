@@ -6,6 +6,22 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.16.0 — 2026-12-17
+
+- **Jeux dans QChat** : un nouvel onglet **🎲** à droite des interactions, dans n'importe quelle
+  conversation ou groupe, ouvre la liste des jeux. Premier jeu : le **Perudo** (les dés menteurs).
+- **Lancer une partie** depuis une discussion ou un groupe : les autres reçoivent une invitation et
+  cliquent sur **Rejoindre**. Celui qui lance est l'hôte du salon et décide quand démarrer, dès qu'au
+  moins deux joueurs ont rejoint.
+- **Salons invisibles** : tout le jeu passe par des messages qui n'apparaissent **jamais** dans
+  l'historique de la conversation. L'hôte fait l'arbitre : il lance les dés de chacun et ne transmet
+  à chaque joueur, en privé, que **sa** main ; l'enchère et les tours sont partagés par tous.
+- **Une table animée** : dés qui roulent en début de manche, joueur actif mis en évidence, jokers
+  (les 1) signalés, révélation des dés au **Dudo**, dés perdus, éliminations et écran de victoire
+  avec confettis.
+- **Règles** : enchères (quantité × valeur), **Dudo** (« menteur ! »), **Calza** (« pile ! »), les
+  **1 jokers**, perte d'un dé à chaque manche perdue, dernier joueur en lice gagnant.
+
 ## 1.15.1 — 2026-12-10
 
 - **Emojis personnalisés dans le message** : un clic sur un de vos emojis personnalisés ne l'envoie
