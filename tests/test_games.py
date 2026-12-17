@@ -132,6 +132,53 @@ class GamesTest(unittest.TestCase):
         # Toujours aucun message dans les conversations.
         self.assertEqual(self.b.core.store.messages(self.b.contact(self.a).conv), [])
 
+    def _play(self, **cfg):
+        """Monte un salon a(host)+b+c jusqu'au démarrage, avec la configuration donnée. Renvoie rid."""
+        cid_b = self.add(self.a, self.b)
+        cid_c = self.add(self.a, self.c)
+        gid = self.a.core.create_group("Perudo", [cid_b, cid_c])
+        rid = self.a.core.games.launch(f"g:{gid}", "perudo")
+        self.assertTrue(wait_for(lambda: self.b.last_game("invite") is not None))
+        self.assertTrue(wait_for(lambda: self.c.last_game("invite") is not None))
+        self.b.core.games.join(rid)
+        self.assertTrue(wait_for(lambda: self.a.core.games.rooms[rid].order[:2] == [self.a.vk, self.b.vk]))
+        self.c.core.games.join(rid)
+        self.assertTrue(wait_for(lambda: len(self.a.core.games.rooms[rid].order) == 3))
+        self.assertTrue(self.a.core.games.start(rid, **cfg))
+        for node in (self.a, self.b, self.c):
+            self.assertTrue(wait_for(lambda n=node: n.last_game("state") is not None))
+        return rid
+
+    def test_lives_mode_config_propagates(self):
+        rid = self._play(dice=3, mode="lives", lives=2)
+        for node in (self.a, self.b, self.c):
+            st = node.last_game("state")["state"]
+            self.assertEqual(st["mode"], "lives")
+            self.assertEqual(st["max_lives"], 2)
+            self.assertEqual(len(node.last_game("state")["hand"]), 3)   # 3 dés par joueur
+            self.assertTrue(all(p["lives"] == 2 and p["dice"] == 3 for p in st["players"]))
+
+    def test_chat_reaches_everyone(self):
+        rid = self._play()
+        self.b.core.games.send_chat(rid, "vous allez perdre")
+        for node in (self.a, self.b, self.c):
+            self.assertTrue(wait_for(lambda n=node: any(
+                c.get("text") == "vous allez perdre" for c in n.games("chat"))), "chat non reçu")
+        # Le trash-talk ne devient jamais un message stocké dans une conversation.
+        for node in (self.a, self.b, self.c):
+            texts = [m.text for c in node.core.store.contacts()
+                     for m in node.core.store.messages(c.conv)]
+            texts += [m.text for g in node.core.store.groups()
+                      for m in node.core.store.messages(g.conv)]
+            self.assertNotIn("vous allez perdre", texts)
+
+    def test_autoplay_bids_for_inactive_player(self):
+        rid = self._play()
+        before = self.a.last_game("state")["state"]
+        self.assertIsNone(before["bid"])
+        self.a.core.games.autoplay(rid)        # le host joue à la place du joueur actif
+        self.assertTrue(wait_for(lambda: self.a.last_game("state")["state"]["bid"] is not None))
+
 
 if __name__ == "__main__":
     unittest.main()

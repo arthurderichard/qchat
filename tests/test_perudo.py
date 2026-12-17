@@ -112,6 +112,36 @@ class TestGame(unittest.TestCase):
         self.assertEqual(g.turn, "b")
         self.assertEqual(g.phase, "bidding")
 
+    def test_lives_mode_loses_life_not_die(self):
+        g = PerudoGame(["a", "b", "c"], mode="lives", lives=2, start_dice=5,
+                       rng=random.Random(3))
+        g.hands = {"a": [6, 6, 6, 6, 6], "b": [2, 2, 2, 2, 2], "c": [4, 4, 4, 4, 4]}
+        g.do_bid("a", 5, 3)        # bluff
+        out = g.do_dudo("b")
+        self.assertEqual(out["loser"], "a")
+        self.assertEqual(g.dice["a"], 5)           # on garde ses dés
+        self.assertEqual(g.lives["a"], 1)          # mais on perd une vie
+        self.assertIsNone(out["eliminated"])
+
+    def test_lives_mode_elimination_at_zero(self):
+        g = PerudoGame(["a", "b"], mode="lives", lives=1, start_dice=3, rng=random.Random(4))
+        g.hands = {"a": [6, 6, 6], "b": [2, 2, 2]}
+        g.do_bid("a", 3, 3)        # bluff
+        out = g.do_dudo("b")
+        self.assertEqual(out["loser"], "a")
+        self.assertEqual(g.lives["a"], 0)
+        self.assertEqual(g.dice["a"], 0)           # plus de vie -> éliminé
+        self.assertEqual(out["eliminated"], "a")
+        self.assertEqual(g.phase, "over")
+        self.assertEqual(g.winner, "b")
+
+    def test_lives_mode_public_state(self):
+        g = PerudoGame(["a", "b"], mode="lives", lives=3, rng=random.Random(5))
+        st = g.public_state()
+        self.assertEqual(st["mode"], "lives")
+        self.assertEqual(st["max_lives"], 3)
+        self.assertEqual(st["players"][0]["lives"], 3)
+
     def test_full_random_game_terminates(self):
         rng = random.Random(42)
         g = PerudoGame(["a", "b", "c", "d"], rng=rng)

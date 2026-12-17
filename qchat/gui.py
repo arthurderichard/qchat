@@ -439,6 +439,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._build()
         self.connect("delete-event", self._on_close)
         self.connect("key-press-event", self._on_window_key)
+        self._ctrl_taps = []     # boss key : 3 appuis rapides sur Ctrl réduisent la fenêtre
+        self.connect("key-release-event", self._boss_key_release)
         self.connect("notify::is-active", self._on_active_changed)
         self.refresh_sidebar()
 
@@ -3093,9 +3095,23 @@ class MainWindow(Gtk.ApplicationWindow):
         if m and m.kind == "text" and m.deleted is None:
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(m.text, -1)
 
+    def _boss_key_release(self, _w, event):
+        """Boss key : 3 appuis rapides sur Ctrl, fenêtre au premier plan, réduisent QChat."""
+        if event.keyval not in (Gdk.KEY_Control_L, Gdk.KEY_Control_R):
+            return False
+        now = GLib.get_monotonic_time() / 1e6
+        self._ctrl_taps = [t for t in self._ctrl_taps if now - t <= 0.6][-2:] + [now]
+        if len(self._ctrl_taps) >= 3 and self.is_active():
+            self._ctrl_taps = []
+            self.iconify()
+        return False
+
     def _on_window_key(self, _w, event):
         """Ctrl+C copie le texte surligné dans une bulle (les bulles ne prennent pas le focus,
-        le raccourci arriverait sinon à la zone de saisie, qui n'a rien de sélectionné)."""
+        le raccourci arriverait sinon à la zone de saisie, qui n'a rien de sélectionné).
+        Toute touche autre que Ctrl remet à zéro le compteur du boss key."""
+        if event.keyval not in (Gdk.KEY_Control_L, Gdk.KEY_Control_R):
+            self._ctrl_taps = []
         if not (event.state & Gdk.ModifierType.CONTROL_MASK
                 and event.keyval in (Gdk.KEY_c, Gdk.KEY_C, Gdk.KEY_Insert)):
             return False
@@ -5311,6 +5327,9 @@ class QChatApp(Gtk.Application):
             if win is None:
                 win = self.open_game_window(rid, mode="lobby")
             win.on_state(**{k: v for k, v in data.items() if k not in ("kind", "room")})
+        elif kind == "chat":
+            if win:
+                win.on_chat(**{k: v for k, v in data.items() if k not in ("kind", "room", "vk")})
         elif kind == "end":
             if win:
                 win.on_end(reason=data.get("reason", ""))

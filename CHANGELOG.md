@@ -6,6 +6,29 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.16.1 — 2026-12-17
+
+- **Perudo façon jeu d'arcade** : la table a un vrai habillage « néon » (fond sombre, grille en
+  fuite, cartes de joueurs lumineuses), bien distinct du reste de QChat. L'information s'affiche
+  **en grand** au centre (à qui le tour, l'enchère), et le dénouement d'un **Dudo** ou d'un **Calza**
+  surgit dans une **bannière inclinée** (« MENTEUR ! », « C'ÉTAIT VRAI ! », « PILE ! ») — impossible
+  de le rater.
+- **Effets sonores** : lancer de dés, votre tour, suspense du Dudo, victoire, défaite, élimination
+  et tic de pendule, le tout synthétisé (rien à installer).
+- **Avatars en jeu** : les photos de profil des joueurs s'affichent autour de la table et dans le
+  salon (initiales si la photo n'est pas connue). Le **nombre de dés** de chacun reste toujours visible.
+- **Chat de salon** : une colonne de tchat à droite de la table pour se chambrer pendant la partie.
+  Ces messages restent dans le jeu et n'apparaissent jamais dans vos conversations.
+- **Cacher son jeu** : un bouton masque vos dés (anti-regard par-dessus l'épaule) ; un clic dessus
+  les redévoile un court instant.
+- **Pendule anti-blocage** : un compte à rebours s'affiche sur le joueur actif ; en cas d'inactivité,
+  l'arbitre enchérit à sa place pour que la partie ne se fige jamais.
+- **Système de vie réglable par l'hôte** avant la partie : *À mort* (on perd un dé à chaque manche
+  perdue, comme avant) ou *Vies* (chacun **garde tous ses dés** et perd une **vie**, affichée par une
+  barre). L'hôte choisit aussi le **nombre de dés par joueur**.
+- **Réduction express (« boss key »)** : trois appuis rapides sur **Ctrl**, QChat au premier plan,
+  réduisent aussitôt la fenêtre.
+
 ## 1.16.0 — 2026-12-17
 
 - **Jeux dans QChat** : un nouvel onglet **🎲** à droite des interactions, dans n'importe quelle

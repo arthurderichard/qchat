@@ -119,14 +119,18 @@ class GameHub:
             self._emit("lobby", rid, roster=room.roster(), role="host")
         return rid
 
-    def start(self, rid):
-        """Le host démarre la partie."""
+    def start(self, rid, dice=5, mode="dice", lives=3):
+        """Le host démarre la partie avec sa configuration (dés par joueur, mode, vies)."""
         with self._lock:
             room = self.rooms.get(rid)
             if not room or room.role != "host" or room.phase != "lobby" or len(room.order) < 2:
                 return False
+            dice = max(1, min(6, int(dice)))
+            lives = max(1, min(9, int(lives)))
+            mode = mode if mode in ("dice", "lives") else "dice"
             room.phase = "playing"
-            room.engine = perudo.PerudoGame(room.order, names=dict(room.names))
+            room.engine = perudo.PerudoGame(room.order, names=dict(room.names),
+                                            start_dice=dice, mode=mode, lives=lives)
             self._send_state(room)
             self._send_roster(room)
         return True
@@ -185,6 +189,25 @@ class GameHub:
                 return True
         return False
 
+    def autoplay(self, rid):
+        """Le host joue à la place du joueur actif (inactivité) : petite enchère légale, ou Dudo
+        si la plus petite enchère dépasse le nombre de dés en jeu."""
+        with self._lock:
+            room = self.rooms.get(rid)
+            if not room or room.role != "host" or not room.engine or room.phase != "playing":
+                return False
+            g = room.engine
+            if g.phase != "bidding":
+                return False
+            pid = g.turn
+            total = sum(g.dice.values())
+            if g.bid is None:
+                return self._apply(room, pid, "bid", 1, 2)
+            q, f = perudo.min_raise(tuple(g.bid))
+            if q <= total:
+                return self._apply(room, pid, "bid", q, f)
+            return self._apply(room, pid, "dudo")
+
     def _send_roster(self, room):
         payload = {"t": "game", "room": room.id, "ev": "roster", **room.roster()}
         targets = [cid for cid in room.members.values() if cid is not None]
@@ -207,6 +230,34 @@ class GameHub:
                 if last is not None:
                     payload["last"] = last
                 self.core.store.enqueue(cid, payload)
+                flush.append(cid)
+        self._flush(flush)
+
+    # ------------------------------------------------------------------- chat
+    def send_chat(self, rid, text):
+        """Envoie un message dans le chat du salon (trash-talk). Il ne va jamais dans la conversation."""
+        text = (text or "").strip()[:500]
+        if not text:
+            return
+        with self._lock:
+            room = self.rooms.get(rid)
+            if not room:
+                return
+            if room.role == "host":
+                self._broadcast_chat(room, self._me(), self._my_name(), text)
+            else:
+                self.core.store.enqueue(room.host_cid,
+                                        {"t": "game", "room": rid, "ev": "chat", "text": text})
+                self._flush([room.host_cid])
+
+    def _broadcast_chat(self, room, vk, name, text):
+        flush = []
+        for mvk, cid in list(room.members.items()):
+            if cid is None:
+                self._emit("chat", room.id, vk=vk, who=name, text=text, mine=(vk == self._me()))
+            else:
+                self.core.store.enqueue(cid, {"t": "game", "room": room.id, "ev": "chat",
+                                              "from": vk, "name": name, "text": text})
                 flush.append(cid)
         self._flush(flush)
 
@@ -260,6 +311,8 @@ class GameHub:
                 self._on_state(cid, rid, obj)
             elif ev == "act":
                 self._on_act(cid, rid, obj)
+            elif ev == "chat":
+                self._on_chat(cid, rid, obj)
             elif ev == "end":
                 self._on_end(cid, rid, obj)
 
@@ -353,6 +406,26 @@ class GameHub:
             return
         action = obj.get("action")
         self._apply(room, c.vk, action, obj.get("qty"), obj.get("face"))
+
+    def _on_chat(self, cid, rid, obj):
+        room = self.rooms.get(rid)
+        if not room:
+            return
+        text = obj.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return
+        text = text.strip()[:500]
+        c = self.core.store.get_contact(cid)
+        if not c:
+            return
+        if room.role == "host":
+            if c.vk not in room.members:
+                return
+            self._broadcast_chat(room, c.vk, c.name, text)
+        elif room.host_cid == cid:
+            frm = obj.get("from") if isinstance(obj.get("from"), str) else c.vk
+            name = obj.get("name") if isinstance(obj.get("name"), str) else c.name
+            self._emit("chat", rid, vk=frm, who=name[:64], text=text, mine=(frm == self._me()))
 
     def _on_end(self, cid, rid, obj):
         room = self.rooms.get(rid)

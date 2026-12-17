@@ -83,11 +83,15 @@ def is_legal_raise(bid, new, aces_wild=True):
 class PerudoGame:
     """Partie autoritaire, détenue par le host. Les ``pid`` sont des clés publiques (vk)."""
 
-    def __init__(self, players, names=None, start_dice=START_DICE, aces_wild=True, rng=None):
+    def __init__(self, players, names=None, start_dice=START_DICE, aces_wild=True, rng=None,
+                 mode="dice", lives=3):
         self.order = list(players)                 # ordre de table, fixe
         self.names = dict(names or {})
         self.start_dice = start_dice
         self.max_dice = start_dice
+        self.mode = mode if mode in ("dice", "lives") else "dice"   # « à mort » ou « vies »
+        self.start_lives = max(1, int(lives))
+        self.lives = {p: self.start_lives for p in self.order}
         self.aces_wild = aces_wild
         self.rng = rng or random.Random()
         self.dice = {p: start_dice for p in self.order}
@@ -173,11 +177,21 @@ class PerudoGame:
         self.phase = "reveal"
         reveal = {p: list(self.hands[p]) for p in self.order if self.dice[p] > 0}
         gained = None
-        if gain and self.dice[gain] < self.max_dice:
-            self.dice[gain] += 1
-            gained = gain
+        if gain:
+            if self.mode == "lives":
+                if self.lives[gain] < self.start_lives:
+                    self.lives[gain] += 1
+                    gained = gain
+            elif self.dice[gain] < self.max_dice:
+                self.dice[gain] += 1
+                gained = gain
         if loser is not None:
-            self.dice[loser] = max(0, self.dice[loser] - 1)
+            if self.mode == "lives":
+                self.lives[loser] = max(0, self.lives[loser] - 1)
+                if self.lives[loser] == 0:
+                    self.dice[loser] = 0           # plus de vie : éliminé
+            else:
+                self.dice[loser] = max(0, self.dice[loser] - 1)
         alive = self.alive()
         self.last = {
             "kind": kind, "caller": caller, "loser": loser, "gained": gained,
@@ -217,9 +231,11 @@ class PerudoGame:
             "bid": list(self.bid) if self.bid else None,
             "last_bidder": self.last_bidder,
             "winner": self.winner,
+            "mode": self.mode,
+            "max_lives": self.start_lives,
             "players": [
                 {"id": p, "name": self.names.get(p, "?"), "dice": self.dice[p],
-                 "alive": self.dice[p] > 0}
+                 "lives": self.lives[p], "alive": self.dice[p] > 0}
                 for p in self.order
             ],
         }
