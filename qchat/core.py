@@ -1637,7 +1637,7 @@ class Core:
             hs.on_confirm(conn.recv_json())
             conn.channel = hs.channel()
             cid = self._resolve_incoming(hs.peer, src_ip)
-            while True:
+            while not self._stop.is_set():
                 obj = conn.recv()
                 if obj.get("t") == "bye":
                     break
@@ -1654,6 +1654,12 @@ class Core:
                 conn.send({"t": "ack", "ref": obj.get("id")})
         except (OSError, EOFError, ProtocolError) as e:
             log.debug("Connexion entrante de %s terminée : %s", src_ip, e)
+        except Exception:
+            # À l'arrêt, le store peut être fermé pendant qu'un thread entrant l'interroge encore :
+            # on sort sans bruit. Hors arrêt, c'est une vraie erreur à journaliser (jamais relancée
+            # pour ne pas remonter au hook du thread et abattre l'interpréteur à la finalisation).
+            if not self._stop.is_set():
+                log.exception("Erreur dans la connexion entrante de %s", src_ip)
         finally:
             conn.close()
 
