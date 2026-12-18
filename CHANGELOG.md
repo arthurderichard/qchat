@@ -6,6 +6,14 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.16.3 — 2026-12-18
+
+- **Icône œil lisible** : l'œil « cacher / montrer » du chevalet ressemble enfin à un œil (forme en
+  amande avec iris) au lieu d'un ovale ; l'état caché est un œil barré d'une diagonale bien visible.
+- **Commandes d'enchère masquées hors de son tour** : les boutons de sélection (quantité, valeurs,
+  Enchérir, Dudo, Calza) n'apparaissent que lorsque c'est à vous de jouer ; sinon un simple
+  « En attente de votre tour… » s'affiche, au lieu de commandes inutilisables.
+
 ## 1.16.2 — 2026-12-18
 
 - **Sélection de l'enchère plus claire** : la valeur de dé choisie est mise en évidence (les autres

@@ -321,6 +321,7 @@ class GameWindow(Gtk.Window):
         left.pack_start(ev, True, True, 0)
 
         ctrl = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.ctrl_row = ctrl
         hdr = Gtk.Label()
         hdr.set_markup("<b>Votre pari :</b>")
         ctrl.pack_start(hdr, False, False, 0)
@@ -356,6 +357,7 @@ class GameWindow(Gtk.Window):
         left.pack_start(self.bid_preview, False, False, 0)
 
         actions = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        self.actions_row = actions
         self.dudo_btn = Gtk.Button(label="🗣  Dudo (menteur !)")
         self.dudo_btn.get_style_context().add_class("destructive-action")
         self.dudo_btn.connect("clicked", lambda *_: self._send("dudo"))
@@ -364,6 +366,16 @@ class GameWindow(Gtk.Window):
         actions.pack_start(self.dudo_btn, False, False, 0)
         actions.pack_start(self.calza_btn, False, False, 0)
         left.pack_start(actions, False, False, 0)
+
+        # Rappel discret quand ce n'est pas à nous : les commandes d'enchère sont masquées.
+        self.wait_hint = Gtk.Label()
+        self.wait_hint.set_markup("<span foreground='#8f86b5'>En attente de votre tour…</span>")
+        left.pack_start(self.wait_hint, False, False, 0)
+
+        # Les commandes n'apparaissent que lorsque c'est notre tour (gérées par _sync_controls).
+        for _w in (self.ctrl_row, self.bid_preview, self.actions_row, self.wait_hint):
+            _w.set_no_show_all(True)
+
         self._face = None
         page.pack_start(left, True, True, 0)
 
@@ -606,6 +618,12 @@ class GameWindow(Gtk.Window):
     def _sync_controls(self):
         reveal = self._reveal_at > 0.0
         mine = self._my_turn()
+        # Rien à choisir tant qu'on n'a pas la main : on masque toutes les commandes.
+        show = mine and not reveal
+        self.ctrl_row.set_visible(show)
+        self.bid_preview.set_visible(show)
+        self.actions_row.set_visible(show)
+        self.wait_hint.set_visible(not show and not reveal)
         for w in (self.qty, *self.face_btns):
             w.set_sensitive(mine and not reveal)
         self.qty.set_range(1, max(1, self._total_dice()))
@@ -932,23 +950,28 @@ class GameWindow(Gtk.Window):
 
     def _draw_eye(self, cr, cx, cy, rx, pal, off):
         """Icône œil (jeu visible) ou œil barré (jeu caché)."""
-        ry = rx * 0.64
+        ry = rx * 0.60
+        k = ry * 1.34                # bombé des paupières (amande pointue)
+        col = pal["yellow"] if off else pal["cyan"]
         cr.save()
-        cr.set_line_width(2.2)
-        cr.set_source_rgb(*_rgb(pal["yellow"] if off else pal["cyan"]))
-        cr.save()                    # contour en amande
-        cr.translate(cx, cy)
-        cr.scale(rx, ry)
-        cr.arc(0, 0, 1, 0, 2 * math.pi)
-        cr.restore()
+        cr.set_line_width(2.0)
+        cr.set_source_rgb(*_rgb(col))
+        # amande : deux paupières symétriques qui se rejoignent en pointe
+        cr.move_to(cx - rx, cy)
+        cr.curve_to(cx - rx * 0.5, cy - k, cx + rx * 0.5, cy - k, cx + rx, cy)
+        cr.curve_to(cx + rx * 0.5, cy + k, cx - rx * 0.5, cy + k, cx - rx, cy)
+        cr.close_path()
         cr.stroke()
-        if off:                      # barre diagonale
+        if off:                      # pupille discrète + barre diagonale « caché »
+            cr.arc(cx, cy, ry * 0.42, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_line_width(2.6)
             cr.set_source_rgb(*_rgb(pal["danger"]))
-            cr.move_to(cx - rx, cy + ry + 2)
-            cr.line_to(cx + rx, cy - ry - 2)
+            cr.move_to(cx - rx - 2, cy + ry + 3)
+            cr.line_to(cx + rx + 2, cy - ry - 3)
             cr.stroke()
-        else:                        # pupille
-            cr.arc(cx, cy, ry * 0.52, 0, 2 * math.pi)
+        else:                        # pupille pleine
+            cr.arc(cx, cy, ry * 0.60, 0, 2 * math.pi)
             cr.fill()
         cr.restore()
 
