@@ -439,7 +439,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._build()
         self.connect("delete-event", self._on_close)
         self.connect("key-press-event", self._on_window_key)
-        self._ctrl_taps = []     # boss key : 3 appuis rapides sur Ctrl réduisent la fenêtre
+        self._ctrl_taps = []     # boss key : 2 appuis rapides sur Ctrl réduisent la fenêtre
         self.connect("key-release-event", self._boss_key_release)
         self.connect("notify::is-active", self._on_active_changed)
         self.refresh_sidebar()
@@ -3096,12 +3096,12 @@ class MainWindow(Gtk.ApplicationWindow):
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(m.text, -1)
 
     def _boss_key_release(self, _w, event):
-        """Boss key : 3 appuis rapides sur Ctrl, fenêtre au premier plan, réduisent QChat."""
+        """Boss key : 2 appuis rapides sur Ctrl, fenêtre au premier plan, réduisent QChat."""
         if event.keyval not in (Gdk.KEY_Control_L, Gdk.KEY_Control_R):
             return False
         now = GLib.get_monotonic_time() / 1e6
-        self._ctrl_taps = [t for t in self._ctrl_taps if now - t <= 0.6][-2:] + [now]
-        if len(self._ctrl_taps) >= 3 and self.is_active():
+        self._ctrl_taps = [t for t in self._ctrl_taps if now - t <= 0.5][-1:] + [now]
+        if len(self._ctrl_taps) >= 2 and self.is_active():
             self._ctrl_taps = []
             self.iconify()
         return False

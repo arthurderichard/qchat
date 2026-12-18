@@ -6,6 +6,20 @@ version, QChat affiche les sections de toutes les versions installées depuis la
 Format : un titre `## X.Y.Z — AAAA-MM-JJ` par version, puis une liste à puces. `**gras**` et
 `` `code` `` sont mis en forme dans la fenêtre « Nouveautés ».
 
+## 1.16.2 — 2026-12-18
+
+- **Sélection de l'enchère plus claire** : la valeur de dé choisie est mise en évidence (les autres
+  s'estompent), et sous les commandes une ligne annonce en toutes lettres ce que vous êtes sur le
+  point de parier (« au moins 3 dés de valeur 5 »). Le bouton **Enchérir** ne s'active que si
+  l'enchère est bien supérieure à la précédente, sinon un message indique le minimum à atteindre.
+- **Bouton Enchérir plus lisible** : il passe en vert vif bien contrasté (distinct du rose du Dudo),
+  avec un état grisé clairement visible quand ce n'est pas votre tour.
+- **Cacher son jeu depuis le chevalet** : le bouton a laissé place à une **icône œil / œil barré**
+  posée directement sur votre chevalet de dés, à côté de « VOS DÉS ».
+- **Réduction express en deux appuis** : le « boss key » se déclenche désormais avec **deux** appuis
+  rapides sur **Ctrl** (au lieu de trois) et fonctionne aussi quand la **fenêtre de jeu** est au
+  premier plan (elle et QChat se réduisent ensemble).
+
 ## 1.16.1 — 2026-12-17
 
 - **Perudo façon jeu d'arcade** : la table a un vrai habillage « néon » (fond sombre, grille en

@@ -55,6 +55,12 @@ ARCADE_CSS = b"""
 .game-arcade button:active, .game-arcade togglebutton:checked { background-color: #22e3ff; color: #0f0c18; }
 .game-arcade button.suggested-action { background-color: #22e3ff; color: #06202a; border-color: #22e3ff; }
 .game-arcade button.destructive-action { background-color: #ff3df0; color: #2a0526; border-color: #ff3df0; }
+.game-arcade button.bid-action { background-color: #39ff88; color: #05230f; border-color: #39ff88;
+    font-weight: bold; }
+.game-arcade button.bid-action:hover { background-color: #63ffa3; border-color: #63ffa3; }
+.game-arcade button:disabled, .game-arcade button.suggested-action:disabled,
+.game-arcade button.destructive-action:disabled, .game-arcade button.bid-action:disabled {
+    background-color: #1b1830; color: #6a638a; border-color: #241f3a; }
 .game-arcade frame, .game-arcade list, .game-arcade row, .game-arcade scrolledwindow {
     background-color: #120f1e; border-color: #2a2340; }
 .game-arcade radiobutton { color: #eaf6ff; }
@@ -175,6 +181,8 @@ class GameWindow(Gtk.Window):
         self._hidden = False
         self._peek_until = 0.0
         self._my_rect = None
+        self._eye_rect = None        # zone cliquable de l'œil « cacher / montrer » sur le chevalet
+        self._ctrl_taps = []         # boss key : 2 appuis rapides sur Ctrl réduisent le jeu et QChat
         self._turn_vk = None
         self._turn_started = 0.0
         self._autoplayed = None
@@ -189,6 +197,7 @@ class GameWindow(Gtk.Window):
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.connect("destroy", self._on_destroy)
         self.connect("key-press-event", self._on_key)
+        self.connect("key-release-event", self._boss_key_release)
         self._install_arcade_css()
         self.get_style_context().add_class("game-arcade")
 
@@ -312,10 +321,13 @@ class GameWindow(Gtk.Window):
         left.pack_start(ev, True, True, 0)
 
         ctrl = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        ctrl.pack_start(Gtk.Label(label="Je parie"), False, False, 0)
+        hdr = Gtk.Label()
+        hdr.set_markup("<b>Votre pari :</b>")
+        ctrl.pack_start(hdr, False, False, 0)
         self.qty = Gtk.SpinButton.new_with_range(1, 40, 1)
+        self.qty.set_tooltip_text("Combien de dés de cette valeur, selon vous, sur toute la table")
         ctrl.pack_start(self.qty, False, False, 0)
-        ctrl.pack_start(Gtk.Label(label="×"), False, False, 0)
+        ctrl.pack_start(Gtk.Label(label="dés de"), False, False, 0)
         self.face_btns = []
         fbox = Gtk.Box()
         fbox.get_style_context().add_class("linked")
@@ -331,10 +343,17 @@ class GameWindow(Gtk.Window):
             fbox.pack_start(b, False, False, 0)
         ctrl.pack_start(fbox, False, False, 0)
         self.bid_btn = Gtk.Button(label="Enchérir")
-        self.bid_btn.get_style_context().add_class("suggested-action")
+        self.bid_btn.get_style_context().add_class("bid-action")
         self.bid_btn.connect("clicked", self._do_bid)
+        self.qty.connect("value-changed", lambda *_: self._update_bid_preview())
         ctrl.pack_start(self.bid_btn, False, False, 0)
         left.pack_start(ctrl, False, False, 0)
+
+        # Rappel en toutes lettres de ce que l'on s'apprête à annoncer (clarté de la sélection).
+        self.bid_preview = Gtk.Label(xalign=0.5)
+        self.bid_preview.set_line_wrap(True)
+        self.bid_preview.set_margin_top(2)
+        left.pack_start(self.bid_preview, False, False, 0)
 
         actions = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
         self.dudo_btn = Gtk.Button(label="🗣  Dudo (menteur !)")
@@ -342,11 +361,8 @@ class GameWindow(Gtk.Window):
         self.dudo_btn.connect("clicked", lambda *_: self._send("dudo"))
         self.calza_btn = Gtk.Button(label="🎯  Calza (pile !)")
         self.calza_btn.connect("clicked", lambda *_: self._send("calza"))
-        self.hide_btn = Gtk.ToggleButton(label="🙈  Cacher mon jeu")
-        self.hide_btn.connect("toggled", self._on_hide_toggle)
         actions.pack_start(self.dudo_btn, False, False, 0)
         actions.pack_start(self.calza_btn, False, False, 0)
-        actions.pack_start(self.hide_btn, False, False, 0)
         left.pack_start(actions, False, False, 0)
         self._face = None
         page.pack_start(left, True, True, 0)
@@ -541,19 +557,30 @@ class GameWindow(Gtk.Window):
                     b.set_active(False)
         elif self._face == face:
             self._face = None
+        self._redraw_faces()
+        self._update_bid_preview()
 
     def _set_face(self, face):
         self._face = face
         for i, b in enumerate(self.face_btns, 1):
             b.set_active(i == face)
+        self._redraw_faces()
 
-    def _on_hide_toggle(self, btn):
-        self._hidden = btn.get_active()
-        self._peek_until = 0.0
-        self.area.queue_draw()
+    def _redraw_faces(self):
+        for b in self.face_btns:
+            child = b.get_child()
+            if child is not None:
+                child.queue_draw()
 
     def _on_board_click(self, _w, event):
-        # Quand le jeu est caché, un clic sur mes dés en donne un coup d'œil bref.
+        # Icône œil sur le chevalet : bascule « cacher / montrer » mon jeu.
+        r = self._eye_rect
+        if r and r[0] <= event.x <= r[0] + r[2] and r[1] <= event.y <= r[1] + r[3]:
+            self._hidden = not self._hidden
+            self._peek_until = 0.0
+            self.area.queue_draw()
+            return False
+        # Jeu caché : un clic sur mes dés en donne un coup d'œil bref.
         if self._hidden and self._my_rect:
             x, y, w, h = self._my_rect
             if x <= event.x <= x + w and y <= event.y <= y + h:
@@ -579,7 +606,7 @@ class GameWindow(Gtk.Window):
     def _sync_controls(self):
         reveal = self._reveal_at > 0.0
         mine = self._my_turn()
-        for w in (self.qty, self.bid_btn, *self.face_btns):
+        for w in (self.qty, *self.face_btns):
             w.set_sensitive(mine and not reveal)
         self.qty.set_range(1, max(1, self._total_dice()))
         bid = self.state.get("bid") if self.state else None
@@ -590,6 +617,36 @@ class GameWindow(Gtk.Window):
             q, f = perudo.min_raise(tuple(bid) if bid else None)
             self.qty.set_value(q)
             self._set_face(f)
+        self._update_bid_preview()
+
+    def _update_bid_preview(self):
+        """Annonce en toutes lettres l'enchère composée et n'active « Enchérir » que si elle est
+        strictement supérieure à l'enchère en cours."""
+        if not hasattr(self, "bid_preview"):
+            return
+        if not self._my_turn():
+            self.bid_preview.set_text("")
+            self.bid_btn.set_sensitive(False)
+            return
+        if self._face is None:
+            self.bid_preview.set_markup(
+                "<span foreground='#8f86b5'>Choisissez une valeur de dé ci-dessus</span>")
+            self.bid_btn.set_sensitive(False)
+            return
+        qty, face = int(self.qty.get_value()), self._face
+        bid = self.state.get("bid") if self.state else None
+        legal = perudo.is_legal_raise(tuple(bid) if bid else None, (qty, face))
+        joker = " <span foreground='#ffe14d'>(joker)</span>" if face == 1 else ""
+        phrase = (f"au moins <b>{qty}</b> dé{'s' if qty > 1 else ''} "
+                  f"de valeur <b>{face}</b>{joker} sur la table")
+        if legal:
+            self.bid_preview.set_markup(
+                f"<span foreground='#39ff88'>✓ Vous annoncez : {phrase}</span>")
+        else:
+            mq, mf = perudo.min_raise(tuple(bid) if bid else None)
+            self.bid_preview.set_markup(
+                f"<span foreground='#ff5a6e'>Enchère trop faible — montez à {mq} × {mf} au minimum</span>")
+        self.bid_btn.set_sensitive(legal)
 
     def _do_join(self, *_):
         self.core.games.join(self.rid)
@@ -691,8 +748,21 @@ class GameWindow(Gtk.Window):
 
     def _draw_face_btn(self, area, cr, f):
         w, h = area.get_allocated_width(), area.get_allocated_height()
-        s = min(w, h) - 6
-        _draw_die(cr, (w - s) / 2, (h - s) / 2, s, f, ARCADE, wild=(f == 1))
+        s = min(w, h) - 8
+        x, y = (w - s) / 2, (h - s) / 2
+        selected = (self._face == f)
+        if selected:
+            _rounded(cr, x - 4, y - 4, s + 8, s + 8, (s + 8) * 0.26)
+            cr.set_source_rgba(*_rgb(ARCADE["yellow"]), 0.22)
+            cr.fill()
+        # Dé choisi en pleine lumière ; les autres s'estompent dès qu'une valeur est sélectionnée.
+        _draw_die(cr, x, y, s, f, ARCADE, wild=(f == 1),
+                  dim=(not selected and self._face is not None))
+        if selected:
+            _rounded(cr, x - 3, y - 3, s + 6, s + 6, (s + 6) * 0.26)
+            cr.set_source_rgba(*_rgb(ARCADE["yellow"]), 0.95)
+            cr.set_line_width(2.5)
+            cr.stroke()
         return False
 
     def _draw_board(self, area, cr):
@@ -860,6 +930,36 @@ class GameWindow(Gtk.Window):
             msg = "à vous d'ouvrir l'enchère" if self.state.get("turn") == self.me else "nouvelle manche…"
             _text(cr, msg, 20, W / 2, cy + 10, _rgb(pal["muted"]))
 
+    def _draw_eye(self, cr, cx, cy, rx, pal, off):
+        """Icône œil (jeu visible) ou œil barré (jeu caché)."""
+        ry = rx * 0.64
+        cr.save()
+        cr.set_line_width(2.2)
+        cr.set_source_rgb(*_rgb(pal["yellow"] if off else pal["cyan"]))
+        cr.save()                    # contour en amande
+        cr.translate(cx, cy)
+        cr.scale(rx, ry)
+        cr.arc(0, 0, 1, 0, 2 * math.pi)
+        cr.restore()
+        cr.stroke()
+        if off:                      # barre diagonale
+            cr.set_source_rgb(*_rgb(pal["danger"]))
+            cr.move_to(cx - rx, cy + ry + 2)
+            cr.line_to(cx + rx, cy - ry - 2)
+            cr.stroke()
+        else:                        # pupille
+            cr.arc(cx, cy, ry * 0.52, 0, 2 * math.pi)
+            cr.fill()
+        cr.restore()
+
+    def _draw_chevalet_eye(self, cr, pal, x, y, w):
+        """Bascule « cacher / montrer » directement sur le chevalet, et mémorise sa zone cliquable."""
+        cx, cy = x + w - 30, y + 24
+        label = "montrer" if self._hidden else "cacher"
+        _text(cr, label, 12, x + w - 108, y + 28, _rgb(pal["muted"]), bold=False, center=False)
+        self._draw_eye(cr, cx, cy, 13, pal, off=self._hidden)
+        self._eye_rect = (x + w - 112, y + 8, 100, 34)
+
     def _draw_me(self, cr, pal, W, H, me, rolling, now, reveal):
         w = min(410, W - 60)
         x, h = (W - w) / 2, 98
@@ -875,6 +975,7 @@ class GameWindow(Gtk.Window):
         if self.state.get("mode") == "lives" and me["alive"]:
             self._draw_lifebar(cr, x + 180, y + 15, 110, me.get("lives", 0),
                                self.state.get("max_lives", 3), pal)
+        self._draw_chevalet_eye(cr, pal, x, y, w)
         show = self._show_mine()
         s, dx, dy = 34, x + 54, y + 40
         face = (self.last or {}).get("bid", [0, 0])[1] if reveal else 0
@@ -1029,9 +1130,27 @@ class GameWindow(Gtk.Window):
         return True
 
     def _on_key(self, _w, event):
+        if event.keyval not in (Gdk.KEY_Control_L, Gdk.KEY_Control_R):
+            self._ctrl_taps = []     # toute autre touche remet à zéro le compteur du boss key
         if event.keyval == Gdk.KEY_Escape and not self.chat_entry.has_focus():
             self.close()
             return True
+        return False
+
+    def _boss_key_release(self, _w, event):
+        """Boss key : 2 appuis rapides sur Ctrl, fenêtre de jeu au premier plan, réduisent le jeu
+        et la fenêtre principale de QChat."""
+        if event.keyval not in (Gdk.KEY_Control_L, Gdk.KEY_Control_R):
+            return False
+        now = GLib.get_monotonic_time() / 1e6
+        self._ctrl_taps = [t for t in self._ctrl_taps if now - t <= 0.5][-1:] + [now]
+        if len(self._ctrl_taps) >= 2 and self.is_active():
+            self._ctrl_taps = []
+            self.iconify()
+            try:
+                self.app.win.iconify()
+            except Exception:
+                pass
         return False
 
     def _on_destroy(self, *_):
